@@ -584,6 +584,7 @@ export function viewSettings() {
       <p class="small muted">Загрузка принимает либо полную выгрузку, либо файл программы (program.json).</p>
       <button class="btn ghost danger sm mt" data-act="reset">Стереть данные на этом устройстве</button>
     </section>
+    <p class="muted small center">Версия приложения: 3 · 8 дек</p>
   </div>`;
 }
 
