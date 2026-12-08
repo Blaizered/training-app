@@ -1,9 +1,10 @@
 // Экраны приложения. Каждая функция возвращает HTML-строку.
 import { store, hasRemote, syncStatus } from './store.js';
-import { esc, md, fmtDate, todayStr, addDays, weekdayFull, fmtDur, fmtNum, num, daysBetween } from './util.js';
+import { esc, md, fmtDate, todayStr, addDays, weekdayFull, fmtDur, fmtNum, num, daysBetween, normW } from './util.js';
 import {
   P, settings, dayInfo, dayBlocks, itemSets, usage, dayShort, loadTitle, loadDisplay, loadValue, prefillWeight,
   evaluate, pendingDecisions, entriesFor, entrySummary, activeIssueSteps, measureStatus, sessionsSorted,
+  fmtLoadVal, gearOptions, gearStr, parseGear, isManual, goalText, entryStats,
 } from './rules.js';
 
 const KIND_RU = { sets: 'подходы', superset: 'суперсет', circuit: 'круг', emom: 'EMOM', interval: 'интервалы', check: 'отметить', note: '' };
@@ -21,19 +22,40 @@ function ytSearch(exId) {
   return `https://www.youtube.com/results?search_query=${encodeURIComponent(exName(exId) + ' technique')}`;
 }
 export function decisionBanner(key, ev, compact = false) {
-  if (!ev || (ev.status !== 'up' && ev.status !== 'down')) return '';
+  if (!key || !ev || (ev.status !== 'up' && ev.status !== 'down')) return '';
   const L = P().loads[key];
   const from = loadDisplay(key);
-  const to = ev.to !== null && ev.to !== undefined ? (L.kind === 'num' ? `${fmtNum(ev.to)} кг` : ev.to) : ev.toText;
+  const to = ev.to !== null && ev.to !== undefined ? fmtLoadVal(key, ev.to) : ev.toText;
   const up = ev.status === 'up';
-  const levelInput = L.kind === 'level'
-    ? `<input class="inp sm" data-level-for="${key}" placeholder="новое значение: ${esc(L.range || 'опиши')}">` : '';
+  const manual = isManual(key) && (ev.to === null || ev.to === undefined);
+  const ph = L.kind === 'gear' ? 'кг на поясе' : `новое значение: ${L.range || 'опиши'}`;
+  const levelInput = manual ? `<input class="inp sm" data-level-for="${key}" placeholder="${esc(ph)}">` : '';
   return `<div class="decision ${up ? 'up' : 'down'}">
     <div class="dec-main"><div class="dec-title">${up ? '▲' : '▼'} ${esc(ev.title || '')}</div>
     <div class="dec-change">${compact ? `<b>${esc(loadTitle(key))}</b>: ` : ''}${esc(from)} → <b>${esc(to || '')}</b></div>
     ${ev.detail ? `<div class="dec-detail">${esc(ev.detail)}</div>` : ''}</div>
     <div class="dec-act">${levelInput}<button class="btn sm ${up ? 'primary' : 'warn'}" data-act="accept" data-key="${key}">Принять</button></div>
   </div>`;
+}
+// Техника: исходное положение, выполнение, главное, ошибки, дыхание
+export function techHtml(ex) {
+  const t = ex?.tech;
+  if (!t) return '';
+  if (typeof t === 'string') return `<p>${md(t)}</p>`;
+  const li = a => `<ul>${a.map(x => `<li>${md(x)}</li>`).join('')}</ul>`;
+  return `<div class="tech">
+    ${t.setup ? `<div class="t-sec"><div class="t-h">Исходное положение</div><p>${md(t.setup)}</p></div>` : ''}
+    ${t.move ? `<div class="t-sec"><div class="t-h">Выполнение</div><p>${md(t.move)}</p></div>` : ''}
+    ${t.cues?.length ? `<div class="t-sec t-cues"><div class="t-h">Главное</div>${li(t.cues)}</div>` : ''}
+    ${t.mistakes?.length ? `<div class="t-sec t-err"><div class="t-h">Частые ошибки</div>${li(t.mistakes)}</div>` : ''}
+    ${t.breath ? `<div class="t-sec"><div class="t-h">Дыхание</div><p>${md(t.breath)}</p></div>` : ''}
+    ${t.note ? `<div class="t-sec t-note"><div class="t-h">В этой программе</div><p>${md(t.note)}</p></div>` : ''}
+  </div>`;
+}
+function techShort(ex) {
+  const t = ex?.tech;
+  if (!t) return '';
+  return typeof t === 'string' ? t : (t.cues?.[0] || t.move || '');
 }
 
 // ---------- СЕГОДНЯ ----------
@@ -94,21 +116,24 @@ export function viewToday(date) {
 function listMd(arr) { return `<ul class="md">${(arr || []).map(x => `<li>${md(x)}</li>`).join('')}</ul>`; }
 
 // ---------- ТРЕНИРОВКА ----------
-function prevFor(session, key, setIdx) {
-  // последняя предыдущая запись этого веса (сначала — в такой же день)
-  const list = entriesFor(key).filter(x => x.s.id !== session.id && x.s.date <= session.date);
+// последняя предыдущая запись этого веса (сначала — в такой же день)
+function prevEntry(session, key) {
+  const list = entriesFor(key).filter(x => x.s.id !== session.id && (x.s.date < session.date || (x.s.date === session.date && x.s.id < session.id)));
   const same = list.filter(x => x.s.dayId === session.dayId);
-  const src = (same.length ? same : list).pop();
-  if (!src) return null;
-  const set = src.e.sets[setIdx] || src.e.sets.filter(x => x.done).pop();
-  if (!set || !set.done) return null;
-  return set;
+  return (same.length ? same : list).pop() || null;
 }
-function setPlaceholderReps(item, prev) {
-  if (item.time) return String(item.time);
-  if (prev?.r) return String(prev.r);
-  if (item.r) return String(item.r[0]);
-  return '';
+const RPE_OPTS = ['6', '6.5', '7', '7.5', '8', '8.5', '9', '9.5', '10'];
+export function sessionProgress(session) {
+  let planned = 0, done = 0;
+  for (const b of dayBlocks(session.dayId)) {
+    if (!b.items || b.kind === 'check' || b.kind === 'note') continue;
+    b.items.forEach((it, i) => {
+      const n = itemSets(b, it);
+      planned += n;
+      done += (session.entries?.[`b${b.idx}i${i}`]?.sets || []).slice(0, n).filter(x => x.done).length;
+    });
+  }
+  return { planned, done };
 }
 export function viewWorkout(session) {
   const p = P();
@@ -117,12 +142,14 @@ export function viewWorkout(session) {
   const blocks = dayBlocks(session.dayId);
   const intro = session.intro;
   const elapsed = session.startedAt ? fmtDur((session.endedAt ? new Date(session.endedAt) : new Date()) - new Date(session.startedAt)) : null;
+  const pr = sessionProgress(session);
 
   const body = blocks.map(b => renderBlock(session, b, intro)).join('');
   return `<div class="page workout">
     <div class="wk-head card">
       <div class="wk-title"><div class="eyebrow">${fmtDate(session.date, { wd: true })} · ${dayShort(session.dayId)}${intro ? ' · <span class="tag intro">вводная</span>' : ''}</div><h2>${esc(day.title)}</h2>
       <div class="muted small">${esc(day.dur)}${elapsed ? ` · <span id="elapsed">${elapsed}</span>` : ''}</div></div>
+      <div class="wk-prog"><progress id="wkprog" max="${pr.planned}" value="${pr.done}"></progress><span id="wkprog-t" class="small muted">${pr.done} из ${pr.planned} подходов</span></div>
       <div class="wk-flags">
         <label class="toggle"><input type="checkbox" data-sflag="sleepShort" ${session.sleepShort ? 'checked' : ''}><span>Спал меньше 6 ч</span></label>
         <label class="toggle"><input type="checkbox" data-sflag="intro" ${session.intro ? 'checked' : ''}><span>Вводная неделя</span></label>
@@ -160,46 +187,95 @@ function renderBlock(session, b, intro) {
       const k = `b${b.idx}i${i}`;
       const on = session.checks?.[k];
       const ex = P().exercises[it.ex];
-      return `${it.group ? `<div class="grp">${esc(it.group)}</div>` : ''}<label class="check ${on ? 'on' : ''}">
-        <input type="checkbox" data-check="${k}" ${on ? 'checked' : ''}><span class="box"></span>
-        <span class="ck-main"><span class="ck-name">${esc(ex.name)}</span> <span class="muted">${esc(it.dose)}</span>
-        <a class="ck-info" href="#/exercise/${it.ex}" title="Техника">i</a>
-        <span class="ck-tech small muted">${esc(ex.tech || '')}</span></span></label>`;
+      return `${it.group ? `<div class="grp">${esc(it.group)}</div>` : ''}<div class="check ${on ? 'on' : ''}">
+        <label class="ck-hit"><input type="checkbox" id="ck-${k}" data-check="${k}" ${on ? 'checked' : ''}><span class="box"></span></label>
+        <div class="ck-main"><label class="ck-line" for="ck-${k}"><span class="ck-name">${esc(ex.name)}</span> <span class="muted">${esc(it.dose)}</span></label>
+          <button class="ck-info" data-act="cktech" title="Техника" aria-label="Техника">i</button>
+          <span class="ck-tech small muted">${esc(techShort(ex))}</span>
+          <div class="ck-full" hidden>${techHtml(ex)}</div></div></div>`;
     }).join('');
     const doneN = b.items.filter((_, i) => session.checks?.[`b${b.idx}i${i}`]).length;
-    return `<section class="card blk ${doneN === b.items.length ? 'blk-done' : ''}">${head}${neck}${note}<div class="checks">${items}</div>
-      <button class="btn ghost sm" data-act="checkall" data-b="${b.idx}">${doneN === b.items.length ? 'Снять отметки' : 'Отметить всё'}</button></section>`;
+    const all = doneN === b.items.length;
+    return `<section class="card blk ${all ? 'blk-done collapsed' : ''}">${head}
+      ${all ? `<div class="done-line"><span class="tag ok">✓ сделано</span><button class="btn ghost sm" data-act="expand">показать</button></div>` : ''}
+      <div class="blk-body">${neck}${note}<div class="checks">${items}</div>
+      <button class="btn ghost sm" data-act="checkall" data-b="${b.idx}">${all ? 'Снять отметки' : 'Отметить всё'}</button></div></section>`;
   }
 
-  const items = b.items.map((it, i) => renderItem(session, b, it, i, intro)).join('');
-  return `<section class="card blk">${head}${note}${items}</section>`;
+  // какой подход следующий: по раундам, внутри раунда — по порядку упражнений
+  let next = null;
+  const maxSets = Math.max(...b.items.map(it => itemSets(b, it)));
+  outer: for (let s = 0; s < maxSets; s++) {
+    for (let i = 0; i < b.items.length; i++) {
+      if (s >= itemSets(b, b.items[i])) continue;
+      if (!session.entries?.[`b${b.idx}i${i}`]?.sets?.[s]?.done) { next = `${i}:${s}`; break outer; }
+    }
+  }
+  const items = b.items.map((it, i) => renderItem(session, b, it, i, intro, next)).join('');
+  return `<section class="card blk" data-blk="${b.idx}">${head}${note}${items}</section>`;
 }
 
-function renderItem(session, b, it, i, intro) {
+function weightControl(it, L, set, s, e, intro, prevE) {
+  if (!L || L.kind === 'bw') return '<span class="s-w s-bw muted">свой вес</span>';
+  const typed = set.w ?? '';
+  const cur = prefillWeight(it.load, intro);
+  if (L.kind === 'gear' || L.kind === 'ladder') {
+    let opts = L.kind === 'gear' ? gearOptions() : [...L.ladder];
+    const prevW = prevE?.e.sets?.[s]?.w || prevE?.e.sets?.find(x => x.w)?.w || '';
+    let sel = typed || cur || prevW || (L.kind === 'ladder' ? '' : 'без веса');
+    if (L.kind === 'ladder') sel = L.ladder.find(o => normW(o) === normW(sel)) || sel;
+    if (L.kind === 'gear') {
+      const g = parseGear(sel);
+      if (g.gear === 'пояс') opts.push(gearStr(g));
+      opts.push('пояс…');
+    }
+    if (sel && !opts.includes(sel)) opts.unshift(sel);
+    const ph = !sel ? `<option value="" selected>${esc(L.range ? 'выбери' : '—')}</option>` : '';
+    return `<select class="inp s-w ${typed ? '' : 'auto'}" data-f="w">${ph}${opts.map(o => `<option ${o === sel ? 'selected' : ''}>${esc(o)}</option>`).join('')}</select>`;
+  }
+  // число или текст: серым — вес предыдущего подхода, текущий вес или прошлый раз
+  const before = (e?.sets || []).slice(0, s).map(x => x.w).filter(Boolean).pop();
+  const real = before || cur || prevE?.e.sets?.[s]?.w || prevE?.e.sets?.find(x => x.w)?.w || '';
+  const ph = real || (L.kind === 'num' ? 'кг' : (L.range || ''));
+  return `<input class="inp s-w" data-f="w" value="${esc(typed)}" placeholder="${esc(ph)}" ${real ? '' : 'data-hint="1"'} autocomplete="off" ${L.kind === 'num' ? 'inputmode="decimal"' : ''}>`;
+}
+
+function renderItem(session, b, it, i, intro, next) {
   const k = `b${b.idx}i${i}`;
   const ex = P().exercises[it.ex];
   const L = it.load ? P().loads[it.load] : null;
   const e = session.entries?.[k];
   const sets = itemSets(b, it);
-  const bw = !L || L.kind === 'bw';
   const ev = L && !intro && !it.noGate ? evaluate(it.load) : null;
   const link = linkFor(it.ex);
-  const loadChip = L ? `<span class="chip strong">${esc(loadDisplay(it.load, intro))}</span>` : '';
+  const loadChip = L && L.kind !== 'bw' ? `<span class="chip strong">${esc(loadDisplay(it.load, intro))}</span>` : '';
+  const prevE = it.load ? prevEntry(session, it.load) : null;
   let rows = '';
   for (let s = 0; s < sets; s++) {
     const set = e?.sets?.[s] || {};
-    const prev = it.load ? prevFor(session, it.load, s) : null;
-    const wVal = set.w ?? (it.load ? prefillWeight(it.load, intro) : '');
-    const prevTxt = prev ? `${prev.w && !bw ? esc(prev.w) + ' × ' : ''}${esc(prev.r || '?')}${prev.rpe ? ` @${esc(prev.rpe)}` : ''}` : '—';
-    rows += `<div class="set ${set.done ? 'done' : ''}" data-k="${k}" data-s="${s}">
+    const ps = prevE?.e.sets?.[s];
+    const repPh = it.time ? String(it.time) : (ps?.done && ps.r) ? String(ps.r) : it.max ? 'MAX' : it.r ? String(it.r[0]) : '';
+    const rpeVal = set.rpe !== undefined && set.rpe !== '' && num(set.rpe) !== null ? String(num(set.rpe)) : '';
+    const rpePh = ps?.done && num(ps.rpe) !== null ? fmtNum(num(ps.rpe)) : 'RPE';
+    const isNext = next === `${i}:${s}`;
+    rows += `<div class="set ${set.done ? 'done' : ''} ${isNext ? 'next' : ''}" data-k="${k}" data-s="${s}">
       <span class="s-n">${s + 1}</span>
-      <span class="s-prev" title="В прошлый раз">${prevTxt}</span>
-      ${bw ? '<span class="s-w muted">BW</span>' : `<input class="inp s-w" data-f="w" value="${esc(wVal)}" placeholder="вес" autocomplete="off">`}
-      <input class="inp s-r" data-f="r" inputmode="decimal" value="${esc(set.r ?? '')}" placeholder="${esc(it.max ? 'MAX' : setPlaceholderReps(it, prev))}" autocomplete="off">
-      <input class="inp s-rpe" data-f="rpe" inputmode="decimal" value="${esc(set.rpe ?? '')}" placeholder="RPE" autocomplete="off">
+      ${weightControl(it, L, set, s, e, intro, prevE)}
+      <input class="inp s-r" data-f="r" inputmode="decimal" value="${esc(set.r ?? '')}" placeholder="${esc(repPh)}" autocomplete="off">
+      <select class="inp s-rpe ${rpeVal ? '' : 'empty'}" data-f="rpe"><option value="">${esc(rpePh)}</option>${RPE_OPTS.map(o => `<option value="${o}" ${o === rpeVal ? 'selected' : ''}>${fmtNum(o)}</option>`).join('')}</select>
       <button class="s-ok" data-done aria-label="Подход сделан">✓</button>
     </div>`;
   }
+  const prevLine = prevE ? `<div class="prev-line">Прошлый раз · ${fmtDate(prevE.s.date)}${prevE.s.dayId !== session.dayId ? ` (${dayShort(prevE.s.dayId)})` : ''}: <b>${esc(entrySummary(it.load, prevE.e))}</b></div>` : '';
+  let goal = '';
+  if (L?.rule && !it.noGate) {
+    if (intro) goal = '<div class="goal muted">Вводная неделя — в счёт прибавки не идёт.</div>';
+    else {
+      const gt = goalText(it.load);
+      const st = ev && ev.status === 'wait' && ev.detail ? ` <span class="muted">· ${esc(ev.detail)}</span>` : '';
+      if (gt) goal = `<div class="goal">${esc(gt)}${st}</div>`;
+    }
+  } else if (it.noGate) goal = '<div class="goal muted">Прибавка по этому упражнению — только по вторнику.</div>';
   return `<div class="item" id="it-${k}">
     <div class="it-head">
       ${it.label ? `<span class="lbl-tag">${esc(it.label)}</span>` : ''}
@@ -207,9 +283,10 @@ function renderItem(session, b, it, i, intro) {
         <div class="it-meta">${loadChip}<span class="chip">${esc(it.reps || '')}</span>${it.perSide ? '<span class="muted small">повторы — на сторону</span>' : ''}</div></div>
       <div class="it-links">${link ? `<a class="btn sm ghost" href="${esc(link)}" target="_blank" rel="noopener">↗ пример</a>` : ''}<button class="btn sm ghost" data-act="tech" data-k="${k}">техника</button></div>
     </div>
-    <div class="it-tech" hidden>${md(ex.tech || '')}${L?.rule?.text ? `<div class="rule"><b>Правило:</b> ${md(L.rule.text)}</div>` : ''}</div>
+    <div class="it-tech" hidden>${techHtml(ex)}${L?.rule?.text ? `<div class="rule"><b>Правило прибавки:</b> ${md(L.rule.text)}</div>` : ''}</div>
+    ${prevLine}${goal}
     ${decisionBanner(it.load, ev)}
-    <div class="sets"><div class="set set-h"><span class="s-n">#</span><span class="s-prev">прошлый раз</span><span class="s-w">${bw ? '' : 'вес'}</span><span class="s-r">${it.time ? 'сек' : 'повт'}</span><span class="s-rpe">RPE</span><span class="s-ok-h"></span></div>${rows}</div>
+    <div class="sets"><div class="set set-h"><span class="s-n">#</span><span class="s-w">${L && L.kind !== 'bw' ? 'вес' : ''}</span><span class="s-r">${it.time ? 'сек' : 'повт'}</span><span class="s-rpe">RPE</span><span></span></div>${rows}</div>
   </div>`;
 }
 
@@ -265,7 +342,33 @@ export function viewExercises() {
     <div class="card list" id="exlist">${rows}</div>
     <h3>Шея, подготовка плеч, подвижность</h3><div class="card list">${other}</div></div>`;
 }
-export function viewExercise(exId, key) {
+// график: сумма повторов за тренировку, подписи — вес, где он менялся
+function progressChart(key, entries) {
+  const pts = entries.map(x => ({ date: x.s.date, st: entryStats(x.e), w: entryStats(x.e).weights.join(' / '), intro: x.s.intro }));
+  if (pts.length < 2) return '';
+  const W = 640, H = 170, pl = 34, pr = 14, pt = 22, pb = 26;
+  const ys = pts.map(p => p.st.sum);
+  const lo = Math.min(...ys), hi = Math.max(...ys);
+  const span = hi - lo || 1;
+  const X = i => pl + (i * (W - pl - pr)) / (pts.length - 1);
+  const Y = y => pt + (H - pt - pb) * (1 - (y - lo) / span);
+  const line = pts.map((p, i) => `${i ? 'L' : 'M'}${X(i).toFixed(1)},${Y(p.st.sum).toFixed(1)}`).join(' ');
+  const L = P().loads[key];
+  const showW = L && L.kind !== 'bw';
+  const dots = pts.map((p, i) => {
+    const change = showW && (i === 0 || p.w !== pts[i - 1].w);
+    return `<circle cx="${X(i).toFixed(1)}" cy="${Y(p.st.sum).toFixed(1)}" r="4" class="${p.intro ? 'c-intro' : 'c-dot'}"><title>${esc(fmtDate(p.date))}: ${esc(p.w)} · сумма ${p.st.sum}${p.st.rpeMax !== null ? ' · RPE ' + fmtNum(p.st.rpeMax) : ''}</title></circle>`
+      + (change ? `<text x="${X(i).toFixed(1)}" y="${(Y(p.st.sum) - 9).toFixed(1)}" class="c-w" text-anchor="middle">${esc(p.w)}</text>` : '');
+  }).join('');
+  const xl = [0, pts.length - 1].map(i => `<text x="${X(i).toFixed(1)}" y="${H - 6}" class="c-ax" text-anchor="${i ? 'end' : 'start'}">${esc(fmtDate(pts[i].date))}</text>`).join('');
+  return `<div class="chart"><div class="lbl">Сумма повторов за тренировку${showW ? ' · подпись — вес, когда он менялся' : ''}</div>
+    <svg viewBox="0 0 ${W} ${H}" role="img" aria-label="График прогресса">
+      <text x="2" y="${Y(hi) + 4}" class="c-ax">${hi}</text><text x="2" y="${Y(lo) + 4}" class="c-ax">${lo}</text>
+      <line x1="${pl}" y1="${Y(hi)}" x2="${W - pr}" y2="${Y(hi)}" class="c-grid"/><line x1="${pl}" y1="${Y(lo)}" x2="${W - pr}" y2="${Y(lo)}" class="c-grid"/>
+      <path d="${line}" class="c-line"/>${dots}${xl}</svg></div>`;
+}
+
+export function viewExercise(exId, key, back = { href: '#/exercises', label: 'все упражнения' }) {
   const p = P();
   if (!key) key = Object.keys(p.loads).find(k => p.loads[k].ex === exId);
   const ex = p.exercises[exId] || p.exercises[p.loads[key]?.ex];
@@ -278,31 +381,40 @@ export function viewExercise(exId, key) {
   if (L) {
     const ev = evaluate(key);
     const hist = (store.db.state.loads[key]?.history || []).slice().reverse();
-    const entries = entriesFor(key).slice().reverse();
+    const all = entriesFor(key);
+    const entries = all.slice().reverse();
+    const v = loadValue(key);
     let control = '';
-    if (L.kind === 'ladder') control = `<select class="inp" data-setload="${key}">${L.ladder.map(x => `<option ${x === loadValue(key) ? 'selected' : ''}>${esc(x)}</option>`).join('')}${loadValue(key) === null ? '<option selected disabled>— не выбран —</option>' : ''}</select>`;
-    else if (L.kind === 'num') control = `<div class="row gap"><input class="inp sm" type="number" step="0.5" value="${loadValue(key) ?? ''}" data-setnum="${key}" placeholder="кг"><span class="muted">кг</span></div>`;
-    else if (L.kind === 'level' || L.kind === 'text') control = `<input class="inp" value="${esc(loadValue(key) ?? '')}" data-settext="${key}" placeholder="${esc(L.range || '')}">`;
+    if (L.kind === 'ladder') control = `<select class="inp" data-setload="${key}">${v === null ? '<option selected disabled>— не выбран —</option>' : ''}${L.ladder.map(x => `<option ${x === v ? 'selected' : ''}>${esc(x)}</option>`).join('')}</select>`;
+    else if (L.kind === 'gear') {
+      const opts = [...gearOptions(), ...(v?.gear === 'пояс' ? [gearStr(v)] : []), 'пояс…'];
+      control = `<div class="row gap wrap"><select class="inp sm" data-setgear="${key}">${opts.map(o => `<option ${v && o === gearStr(v) ? 'selected' : ''}>${esc(o)}</option>`).join('')}</select>
+        ${L.mods ? `<select class="inp sm" data-setmod="${key}">${L.mods.map((m, i) => `<option value="${i}" ${(v?.mod || 0) === i ? 'selected' : ''}>${esc(m || 'без темпа')}</option>`).join('')}</select>` : ''}</div>`;
+    }
+    else if (L.kind === 'num') control = `<div class="row gap"><input class="inp sm" inputmode="decimal" value="${v ?? ''}" data-setnum="${key}" placeholder="кг"><span class="muted">кг · Enter, чтобы сохранить</span></div>`;
+    else if (L.kind === 'level' || L.kind === 'text') control = `<input class="inp" value="${esc(v ?? '')}" data-settext="${key}" placeholder="${esc(L.range || '')}">`;
     const recent = ev.recent ? `<div class="recent">${ev.recent.map(r => `<div class="${r.ok ? 'ok' : 'no'}">${r.ok ? '✓' : '✗'} ${fmtDate(r.date)} — ${esc(r.sum)}${r.why?.length ? ` <span class="muted">(${esc(r.why.join(', '))})</span>` : ''}</div>`).join('')}</div>` : '';
+    const introTxt = L.intro ? (typeof L.intro === 'object' ? fmtLoadVal(key, L.intro) : L.intro) : '';
     loadHtml = `<section class="card">
       <div class="eyebrow">Текущий вес · ${(usage()[key] || []).map(dayShort).join(', ')}</div>
       <div class="big-load">${L.kind === 'bw' ? 'Свой вес' : esc(loadDisplay(key))}</div>
-      ${L.intro ? `<div class="muted small">На вводных неделях: ${esc(L.intro)}</div>` : ''}
+      ${introTxt ? `<div class="muted small">На вводных неделях: ${esc(introTxt)}</div>` : ''}
       ${L.kind !== 'bw' ? `<div class="mt"><label class="lbl">Изменить вручную</label>${control}</div>` : ''}
     </section>
-    ${L.rule ? `<section class="card"><h3>Правило</h3><p>${md(L.rule.text || '')}</p>
+    ${L.rule ? `<section class="card"><h3>Правило прибавки</h3><p>${md(L.rule.text || '')}</p>
       ${ev.status === 'up' || ev.status === 'down' ? decisionBanner(key, ev) : `<div class="muted">${ev.status === 'cap' ? 'Потолок — вес не растёт.' : esc(ev.detail || '')}</div>`}
       ${recent}</section>` : ''}
     <section class="card"><h3>История</h3>
+      ${progressChart(key, all)}
       ${entries.length ? `<table class="tbl">${entries.map(x => `<tr><td><a href="#/workout/${x.s.id}">${fmtDate(x.s.date)}</a></td><td class="muted">${dayShort(x.s.dayId)}${x.s.intro ? ' · ввод' : ''}${x.s.sleepShort ? ' · &lt;6 ч' : ''}</td><td>${esc(entrySummary(key, x.e))}</td></tr>`).join('')}</table>` : '<p class="muted">Записей пока нет.</p>'}
-      ${hist.length ? `<h4>Изменения веса</h4><table class="tbl">${hist.map(h => `<tr><td>${fmtDate(h.date)}</td><td>${esc(h.from ?? '—')} → <b>${esc(L.kind === 'num' ? fmtNum(h.to) + ' кг' : h.to)}</b></td><td class="muted">${esc(h.reason || '')}</td></tr>`).join('')}</table>` : ''}
+      ${hist.length ? `<h4>Изменения веса</h4><table class="tbl">${hist.map(h => `<tr><td>${fmtDate(h.date)}</td><td>${esc(fmtLoadVal(key, h.from))} → <b>${esc(fmtLoadVal(key, h.to))}</b></td><td class="muted">${esc(h.reason || '')}</td></tr>`).join('')}</table>` : ''}
     </section>`;
   }
   return `<div class="page">
-    <a class="link small" href="#/exercises">← все упражнения</a>
+    <a class="link small back" href="${esc(back.href)}" data-act="back">← ${esc(back.label)}</a>
     <h1>${esc(ex.name)}</h1><div class="muted">${esc(ex.equip || '')}</div>
     ${twins.length ? `<div class="chips mt">${twins.map(k => `<a class="chip" href="#/exercise/${exId}/${k}">${esc(loadTitle(k))}</a>`).join('')}</div>` : ''}
-    <section class="card"><h3>Техника</h3><p>${md(ex.tech || '—')}</p>
+    <section class="card"><h3>Техника</h3>${techHtml(ex) || '<p class="muted">—</p>'}
       <div class="row gap wrap mt">${link ? `<a class="btn primary" href="${esc(link)}" target="_blank" rel="noopener">↗ Пример техники</a>` : ''}
       <a class="btn ghost" href="${ytSearch(exId)}" target="_blank" rel="noopener">Поиск на YouTube</a></div>
       <div class="mt"><label class="lbl">Своя ссылка на видео (заменит пример)</label><div class="row gap"><input class="inp grow" data-link="${exId}" value="${esc(store.db.state.links?.[exId]?.url || '')}" placeholder="${esc(P().exercises[exId]?.link || 'https://…')}"></div></div>
@@ -312,22 +424,58 @@ export function viewExercise(exId, key) {
 }
 
 // ---------- ЖУРНАЛ ----------
+// Сетка цикла (недели × тренировочные дни), список по неделям, выгрузка в таблицу
 export function viewLog() {
-  const list = sessionsSorted().slice().reverse();
-  const rows = list.map(s => {
-    const d = P().days[s.dayId];
-    const sets = Object.values(s.entries || {}).reduce((a, e) => a + e.sets.filter(x => x.done).length, 0);
-    const dur = s.startedAt && s.endedAt ? fmtDur(new Date(s.endedAt) - new Date(s.startedAt)) : '';
-    return `<a class="ex-row" href="#/workout/${s.id}"><div class="ex-n">${fmtDate(s.date, { wd: true })} · ${esc(d?.title || s.dayId)}
-      <div class="muted small">${sets} подходов${dur ? ' · ' + dur : ''}${s.intro ? ' · вводная' : ''}${s.sleepShort ? ' · спал &lt;6 ч' : ''}${s.note ? ' · ' + esc(s.note.slice(0, 60)) : ''}</div></div>
-      <div class="ex-b">${s.completed ? '<span class="tag ok">✓</span>' : '<span class="tag">не завершена</span>'}</div></a>`;
+  const { startDate, weeks } = settings();
+  const all = sessionsSorted();
+  const today = todayStr();
+  const curWeek = dayInfo(today).weekNo;
+  const nWeeks = Math.max(weeks, curWeek, ...all.map(s => dayInfo(s.date).weekNo).filter(n => n > 0));
+  const cols = [[0, 'Пн'], [1, 'Вт'], [3, 'Чт'], [4, 'Пт']];
+  let grid = '';
+  for (let w = 1; w <= nWeeks; w++) {
+    const wt = ((w - 1) % 2) + 1;
+    const cells = cols.map(([off, lbl]) => {
+      const date = addDays(startDate, (w - 1) * 7 + off);
+      const info = dayInfo(date);
+      const s = store.db.sessions[`${date}_${info.dayId}`];
+      const live = s && !s.deleted;
+      const cls = live ? (s.completed ? 'g-done' : 'g-part') : date < today ? 'g-miss' : date === today ? 'g-today' : '';
+      return `<a class="g-cell ${cls}" href="#/workout/${date}_${info.dayId}" title="${esc(fmtDate(date, { wd: true }))} · ${esc(P().days[info.dayId]?.title || '')}">${live ? (s.completed ? '✓' : '…') : date === today ? '•' : ''}</a>`;
+    }).join('');
+    grid += `<div class="g-row ${w === curWeek ? 'g-cur' : ''}"><span class="g-w">${w}${w > weeks ? '*' : ''}<span class="muted"> W${wt}</span></span>${cells}</div>`;
+  }
+  const doneN = all.filter(s => s.completed && s.date >= startDate).length;
+  // список по неделям
+  const byWeek = {};
+  for (const s of all.slice().reverse()) {
+    const wn = dayInfo(s.date).weekNo;
+    (byWeek[wn] ||= []).push(s);
+  }
+  const list = Object.keys(byWeek).map(Number).sort((a, b) => b - a).map(wn => {
+    const rows = byWeek[wn].map(s => {
+      const d = P().days[s.dayId];
+      const sets = Object.values(s.entries || {}).reduce((a, e) => a + e.sets.filter(x => x.done).length, 0);
+      const dur = s.startedAt && s.endedAt ? fmtDur(new Date(s.endedAt) - new Date(s.startedAt)) : '';
+      return `<a class="ex-row" href="#/workout/${s.id}"><div class="ex-n">${fmtDate(s.date, { wd: true })} · ${esc(d?.title || s.dayId)}
+        <div class="muted small">${sets} подходов${dur ? ' · ' + dur : ''}${s.intro ? ' · вводная' : ''}${s.sleepShort ? ' · спал &lt;6 ч' : ''}</div>
+        ${s.note ? `<div class="small log-note">${esc(s.note)}</div>` : ''}</div>
+        <div class="ex-b">${s.completed ? '<span class="tag ok">✓</span>' : '<span class="tag">не завершена</span>'}</div></a>`;
+    }).join('');
+    return `<h4>${wn >= 1 ? `Неделя ${wn}` : 'До начала цикла'}</h4><div class="card list">${rows}</div>`;
   }).join('');
   return `<div class="page"><h1>Журнал</h1>
-    <div class="card list">${rows || '<p class="muted pad">Тренировок пока нет.</p>'}</div>
-    <details class="card soft"><summary>Записать тренировку за другую дату</summary>
-      <div class="row gap wrap mt"><input type="date" class="inp" id="pastdate" value="${todayStr()}">
-      <select class="inp" id="pastday">${Object.entries(P().days).map(([id, d]) => `<option value="${id}">${dayShort(id)} — ${esc(d.title)}</option>`).join('')}</select>
-      <button class="btn primary" data-act="pastopen">Открыть</button></div></details>
+    <section class="card">
+      <div class="row between"><h3>Цикл ${esc(P().cycle)}</h3><span class="muted small">сделано тренировок: ${doneN}</span></div>
+      <div class="g-head"><span class="g-w"></span>${cols.map(c => `<span>${c[1]}</span>`).join('')}</div>
+      <div class="grid-cycle">${grid}</div>
+      <p class="small muted">Нажми на клетку, чтобы открыть или записать тренировку за этот день. ✓ — завершена, … — начата, бледная клетка — пропущена. Среда (тренер) здесь не отмечается.</p>
+    </section>
+    <section class="card"><h3>Выгрузка</h3>
+      <p class="small muted">Таблица: одна строка — один подход (дата, день, упражнение, вес, повторы, RPE, заметка). Открывается в Excel и Google Таблицах.</p>
+      <div class="row gap wrap"><button class="btn primary" data-act="csv">Скачать таблицу (CSV)</button><button class="btn ghost" data-act="export">Полная копия (JSON)</button></div>
+    </section>
+    ${list || '<p class="muted">Тренировок пока нет.</p>'}
   </div>`;
 }
 

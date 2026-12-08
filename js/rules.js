@@ -68,47 +68,109 @@ export function loadTitle(key) {
 }
 
 // ---------- текущий вес ----------
+// Снаряд с весом (жилет / пояс / без): значение {gear, kg, mod}
+export function parseGear(s) {
+  if (s && typeof s === 'object') return { gear: s.gear || 'без', kg: Number(s.kg) || 0, mod: s.mod || 0 };
+  const t = String(s ?? '').toLowerCase();
+  const kg = num((t.match(/\d+([.,]\d+)?/) || [''])[0]) || 0;
+  const gear = t.includes('без') || (!kg && !t.includes('пояс') && !t.includes('жилет')) ? 'без' : t.includes('пояс') ? 'пояс' : 'жилет';
+  return { gear, kg: gear === 'без' ? 0 : kg, mod: 0 };
+}
+export function gearStr(v) {
+  const g = parseGear(v);
+  return g.gear === 'без' ? 'без веса' : `${g.gear} ${fmtNum(g.kg)} кг`;
+}
+export function gearOptions() {
+  return ['без веса', ...(P().vestSteps || []).map(k => `жилет ${fmtNum(k)} кг`)];
+}
 export function loadValue(key) {
   const L = P().loads[key];
   const st = store.db.state.loads[key];
-  return st && st.value !== undefined ? st.value : (L.value ?? null);
+  let v = st && st.value !== undefined ? st.value : (L.value ?? null);
+  if (L.kind === 'gear') return v === null ? null : parseGear(v);
+  if (L.kind === 'num' && v !== null && !(Number(v) > 0)) return null; // 0 и меньше — вес не задан
+  return v;
+}
+export function fmtLoadVal(key, v) {
+  const L = P().loads[key];
+  if (v === null || v === undefined || v === '') return '—';
+  if (L.kind === 'gear') {
+    const g = parseGear(v);
+    const mod = L.mods && g.mod ? ` · ${L.mods[g.mod]}` : '';
+    return gearStr(g) + mod;
+  }
+  if (L.kind === 'num') return `${fmtNum(v)} ${L.unit || 'кг'}`;
+  return String(v);
 }
 export function loadDisplay(key, intro = false) {
   const L = P().loads[key];
   if (!L) return '';
-  if (intro && L.intro) return L.intro;
+  if (intro && L.intro) return typeof L.intro === 'object' ? fmtLoadVal(key, L.intro) : L.intro;
   const v = loadValue(key);
   if (L.kind === 'bw') return 'BW';
   if (L.kind === 'text') return v || '';
   if (v === null || v === '') return L.range ? `подобрать: ${L.range}` : 'записать';
-  if (L.kind === 'num') return `${fmtNum(v)} ${L.unit || 'кг'}`;
-  return String(v);
+  return fmtLoadVal(key, v);
 }
-// что подставить в поле «вес» при записи подхода
+// что показать серым в поле «вес» (и что запишется, если ничего не вводить)
 export function prefillWeight(key, intro) {
   const L = P().loads[key];
   if (!L || L.kind === 'bw') return '';
   if (L.kind === 'text') return loadValue(key) || '';
   if (intro && L.intro) {
+    if (L.kind === 'gear') return gearStr(L.intro);
     // конкретное облегчённое значение подставляем, общее правило («на 1–2 кг легче») — нет
-    if (L.kind === 'ladder' && (L.ladder.includes(L.intro) || /^\d/.test(L.intro) || L.intro === 'без жилета')) return L.intro;
+    if (L.kind === 'ladder' && (L.ladder.includes(L.intro) || /^\d/.test(L.intro))) return L.intro;
     return '';
   }
   const v = loadValue(key);
   if (v === null || v === '') return '';
+  if (L.kind === 'gear') return gearStr(v);
   return L.kind === 'num' ? `${fmtNum(v)} кг` : String(v);
 }
-export function sameLoad(key, w) {
+export function sameLoad(key, w, e) {
   const L = P().loads[key];
   if (L.kind === 'bw' || L.kind === 'text') return true;
   const v = loadValue(key);
   if (v === null || v === '') return false;
+  if (L.kind === 'gear') {
+    const g = parseGear(w);
+    if (g.gear !== v.gear || g.kg !== v.kg) return false;
+    return !L.mods || (e?.mod ?? 0) === (v.mod || 0);
+  }
   if (L.kind === 'num') return num(normW(w)) === Number(v);
   return normW(w) === normW(v);
 }
 function ladderIdx(key) {
   const L = P().loads[key];
   return L.ladder.findIndex(x => normW(x) === normW(loadValue(key)));
+}
+// вес, который меняется руками (высота ног, пояс): правило подсказывает, значение вписываешь сам
+export function isManual(key) {
+  const L = P().loads[key];
+  return L.kind === 'level' || (L.kind === 'gear' && loadValue(key)?.gear === 'пояс');
+}
+function manualText(key, dir) {
+  const L = P().loads[key];
+  if (L.kind === 'level') return dir > 0 ? L.next : 'на ступень легче';
+  return dir > 0 ? 'пояс: +1–1,5 кг' : 'пояс: −1–1,5 кг';
+}
+// короткая цель для прибавки
+export function goalText(key) {
+  const L = P().loads[key];
+  const r = L?.rule;
+  if (!r) return '';
+  if (r.type === 'cap') return 'Потолок веса — растёт только качество.';
+  if (r.type === 'pullups') return 'Для прибавки: 4 × 5 при RPE ≤8, две тренировки подряд.';
+  if (r.type === 'quiet') return '';
+  const rr = ruleFor(key);
+  const parts = [];
+  if (rr.sum) parts.push(`сумма ≥${rr.sum}`);
+  if (rr.minEach) parts.push(rr.sum ? `каждый ≥${rr.minEach}` : `все подходы по ${rr.minEach}+`);
+  else if (rr.allDone) parts.push('все подходы');
+  if (rr.rpeMax) parts.push(`RPE ≤${fmtNum(rr.rpeMax)}`);
+  if (rr.quietSignal) parts.push('шея спокойна 2 недели');
+  return `Для прибавки: ${parts.join(', ')}${(rr.n || 1) > 1 ? `, ${rr.n} тренировки подряд` : ''}.`;
 }
 export function lastChange(key) {
   const h = store.db.state.loads[key]?.history;
@@ -144,11 +206,11 @@ export function entryStats(e) {
     done: done.length, planned: e.planned ?? e.sets.length,
     reps, sum: reps.reduce((a, b) => a + b, 0), min: reps.length ? Math.min(...reps) : 0,
     rpeMax: rpes.length ? Math.max(...rpes) : null, hasRpe: rpes.length > 0,
-    weights: [...new Set(done.map(x => x.w || ''))],
+    weights: [...new Set(done.map(x => x.w || '').filter(Boolean))],
   };
 }
 export function entryAtCurrent(key, e) {
-  return e.sets.filter(x => x.done).every(x => sameLoad(key, x.w ?? ''));
+  return e.sets.filter(x => x.done).every(x => sameLoad(key, x.w ?? '', e));
 }
 export function entrySummary(key, e) {
   const st = entryStats(e);
@@ -198,6 +260,17 @@ export function stepValue(key, dir, n = 1) {
     const j = i + dir * n;
     if (j < 0 || j >= L.ladder.length) return null;
     return L.ladder[j];
+  }
+  if (L.kind === 'gear') {
+    if (!v || v.gear === 'пояс') return null; // пояс: вписывается руками
+    const steps = P().vestSteps || [];
+    if (dir > 0 && L.mods && n === 1 && v.gear !== 'без' && (v.mod || 0) < L.mods.length - 1) return { ...v, mod: (v.mod || 0) + 1 };
+    const ladder = [0, ...steps];
+    const i = v.gear === 'без' ? 0 : ladder.indexOf(v.kg);
+    if (i < 0) return null;
+    const j = i + dir * n;
+    if (j < 0 || j >= ladder.length) return null;
+    return ladder[j] === 0 ? { gear: 'без', kg: 0, mod: 0 } : { gear: 'жилет', kg: ladder[j], mod: 0 };
   }
   return null; // level: новое значение вводится руками
 }
@@ -262,7 +335,7 @@ export function evaluate(key) {
 
   if (lastN.length === (r.n || 1) && lastN.every(x => x.c.ok) && quietOk) {
     const up = stepValue(key, 1);
-    const upText = L.kind === 'level' ? L.next : null;
+    const upText = isManual(key) ? manualText(key, 1) : null;
     if (up !== null || upText) {
       return { status: 'up', to: up, toText: upText, title: 'Условие прибавки выполнено', detail: lastN.map(x => fmtDate(x.s.date)).join(', '), recent };
     }
@@ -282,8 +355,8 @@ export function evaluate(key) {
     }
     if (improved.slice(-3).every(x => !x)) {
       const down = stepValue(key, -1);
-      if (down !== null || L.kind === 'level') {
-        return { status: 'down', to: down, toText: L.kind === 'level' ? 'на ступень легче' : null, title: 'Застой: три тренировки без прироста', detail: 'Шаг назад, без продавливания.', recent };
+      if (down !== null || isManual(key)) {
+        return { status: 'down', to: down, toText: isManual(key) ? manualText(key, -1) : null, title: 'Застой: три тренировки без прироста', detail: 'Шаг назад, без продавливания.', recent };
       }
     }
   }
@@ -311,17 +384,17 @@ function evalPullups(key, cur) {
   if (last2.length === 2 && last2.every(x => x.ok)) {
     const skip = last2.every(x => x.st.rpeMax <= 7);
     const up = stepValue(key, 1, skip ? 2 : 1) ?? stepValue(key, 1);
-    if (up) return { status: 'up', to: up, title: skip ? 'Две тренировки при RPE ≤7 — через ступень' : 'Две тренировки подряд 4 × 5 при RPE ≤8', detail: last2.map(x => fmtDate(x.s.date)).join(', '), recent };
+    if (up || isManual(key)) return { status: 'up', to: up, toText: isManual(key) ? manualText(key, 1) : null, title: skip ? 'Две тренировки при RPE ≤7 — через ступень' : 'Две тренировки подряд 4 × 5 при RPE ≤8', detail: last2.map(x => fmtDate(x.s.date)).join(', '), recent };
   }
   if (last2.length === 2 && last2.every(x => x.late)) {
     const down = stepValue(key, -2) ?? stepValue(key, -1);
-    if (down) return { status: 'down', to: down, title: 'Застой: в раундах 3–4 не выходит 5 повторов', detail: 'Две тренировки подряд → жилет на две ступени вниз.', recent };
+    if (down || isManual(key)) return { status: 'down', to: down, toText: isManual(key) ? 'пояс: −2–3 кг' : null, title: 'Застой: в раундах 3–4 не выходит 5 повторов', detail: 'Две тренировки подряд → жилет на две ступени вниз.', recent };
   }
   if (checks.length) {
     const since = [lastChange(key), checks[0].s.date].filter(Boolean).sort().pop();
     if (daysBetween(since, today) >= 21 && !checks.some(x => x.ok && x.s.date >= addDays(today, -21))) {
       const down = stepValue(key, -2) ?? stepValue(key, -1);
-      if (down) return { status: 'down', to: down, title: 'Застой: гейт не закрывается три недели', detail: 'Жилет на две ступени вниз, дальше заново.', recent };
+      if (down || isManual(key)) return { status: 'down', to: down, toText: isManual(key) ? 'пояс: −2–3 кг' : null, title: 'Застой: гейт не закрывается три недели', detail: 'Жилет на две ступени вниз, дальше заново.', recent };
     }
   }
   const okInRow = (() => { let c = 0; for (let i = checks.length - 1; i >= 0 && checks[i].ok; i--) c++; return c; })();

@@ -1,7 +1,7 @@
 // Точка входа: маршруты, обработка нажатий, жизненный цикл тренировки
 import { store, load, saveCfg, onChange, sync, startAutoSync, hasRemote, putSession, deleteSession, setLoad, setIssue, setSettings, setLink, putMeasure, setProgram, replaceAll, resetLocal } from './store.js';
 import { $, $$, esc, todayStr, addDays, num, fmtNum, normW, uid, debounce, toast, unlockAudio, beep, fmtDur } from './util.js';
-import { P, dayInfo, dayBlocks, itemSets, evaluate, loadDisplay, loadValue, prefillWeight, stepValue, loadTitle } from './rules.js';
+import { P, dayInfo, dayBlocks, itemSets, evaluate, loadDisplay, loadValue, prefillWeight, stepValue, loadTitle, parseGear, gearStr, isManual, entriesFor, sessionsSorted } from './rules.js';
 import * as V from './views.js';
 import { startRest, stopRest, openBlockTimer, keepAwake } from './timer.js';
 
@@ -54,7 +54,7 @@ function render() {
     case 'workout': html = V.viewWorkout(getSession(a[0])); break;
     case 'program': html = V.viewProgram(a[0]); break;
     case 'exercises': html = V.viewExercises(); break;
-    case 'exercise': html = V.viewExercise(a[0], a[1]); break;
+    case 'exercise': html = V.viewExercise(a[0], a[1], backTarget()); break;
     case 'log': html = V.viewLog(); break;
     case 'measures': html = V.viewMeasures(); break;
     case 'issues': html = V.viewIssues(); break;
@@ -66,6 +66,27 @@ function render() {
   main().innerHTML = html;
   if (route.name === 'workout') { const s = getSession(a[0]); if (s.startedAt && !s.completed) keepAwake(true); }
   else keepAwake(false);
+}
+// ---------- возврат туда, откуда пришёл ----------
+const navStack = [];
+const scrollMap = {};
+const BACK_LABEL = { workout: 'к тренировке', today: 'к сегодняшнему дню', program: 'к программе', exercises: 'все упражнения', log: 'к журналу', exercise: 'назад' };
+function backTarget() {
+  const prev = navStack[navStack.length - 2];
+  if (!prev) return { href: '#/exercises', label: 'все упражнения' };
+  const name = prev.replace(/^#\/?/, '').split('/')[0] || 'today';
+  return { href: prev, label: BACK_LABEL[name] || 'назад' };
+}
+function onNav(e) {
+  const oldH = e?.oldURL ? new URL(e.oldURL).hash || '#/today' : null;
+  if (oldH) scrollMap[oldH] = scrollY;
+  const h = location.hash || '#/today';
+  if (navStack[navStack.length - 2] === h) navStack.pop();
+  else if (navStack[navStack.length - 1] !== h) navStack.push(h);
+  if (navStack.length > 30) navStack.shift();
+  closeModal();
+  render();
+  scrollTo(0, scrollMap[h] && /^#\/workout\//.test(h) ? scrollMap[h] : 0);
 }
 function rerenderKeepScroll() {
   const y = scrollY;
@@ -97,28 +118,43 @@ function ensureEntry(s, k) {
   const b = blockOf(s, +m[1]), it = b.items[+m[2]];
   if (!s.entries[k]) {
     const n = itemSets(b, it);
-    s.entries[k] = { ex: it.ex, load: it.load || null, planned: n, noGate: !!it.noGate, sets: Array.from({ length: n }, () => ({})) };
+    const e = { ex: it.ex, load: it.load || null, planned: n, noGate: !!it.noGate, sets: Array.from({ length: n }, () => ({})) };
+    const L = it.load ? P().loads[it.load] : null;
+    if (L?.kind === 'gear' && L.mods) e.mod = loadValue(it.load)?.mod || 0; // стадия темпа на момент записи
+    s.entries[k] = e;
   }
   return { e: s.entries[k], b, it };
 }
-function readRow(row) {
-  const get = f => row.querySelector(`[data-f="${f}"]`);
-  return { w: get('w')?.value ?? '', r: get('r')?.value ?? '', rpe: get('rpe')?.value ?? '', rPh: get('r')?.placeholder ?? '' };
+// значение поля; пустое — берём серую подсказку (прошлый раз / текущий вес), если она настоящая
+function fieldVal(row, f) {
+  const el = row.querySelector(`[data-f="${f}"]`);
+  if (!el) return '';
+  if (el.value) return el.value;
+  if (el.tagName === 'INPUT' && !el.dataset.hint && f !== 'rpe') {
+    const ph = el.placeholder || '';
+    if (f === 'r') return /^\d+([.,]\d+)?$/.test(ph) ? ph : '';
+    return ph;
+  }
+  return '';
 }
 function toggleDone(btn) {
   const row = btn.closest('.set');
   const s = curSession();
   const k = row.dataset.k, si = +row.dataset.s;
-  const { e, b, it } = ensureEntry(s, k);
+  const { e, b } = ensureEntry(s, k);
   const set = e.sets[si];
-  const v = readRow(row);
-  if (set.done) { set.done = false; row.classList.remove('done'); commit(s); return; }
-  let r = v.r;
-  if (!r && /^\d+([.,]\d+)?$/.test(v.rPh)) { r = v.rPh; row.querySelector('[data-f="r"]').value = r; }
+  if (set.done) { set.done = false; row.classList.remove('done'); commit(s); refreshMarks(); return; }
+  const r = fieldVal(row, 'r'), w = fieldVal(row, 'w'), rpe = row.querySelector('[data-f="rpe"]')?.value || '';
   if (!r) { row.querySelector('[data-f="r"]').focus(); toast('Впиши, сколько получилось'); return; }
-  Object.assign(set, { w: v.w, r, rpe: v.rpe, done: true, at: new Date().toISOString() });
+  const wEl = row.querySelector('[data-f="w"]');
+  if (wEl && wEl.tagName === 'INPUT' && !w && P().loads[e.load]?.kind === 'num') { wEl.focus(); toast('Впиши вес'); return; }
+  Object.assign(set, { w, r, rpe, done: true, at: new Date().toISOString() });
+  const rEl = row.querySelector('[data-f="r"]'); if (!rEl.value) rEl.value = r;
+  if (wEl && wEl.tagName === 'INPUT' && !wEl.value) wEl.value = w;
+  wEl?.classList.remove('auto');
   row.classList.add('done');
   commit(s);
+  refreshMarks();
   // отдых
   const day = P().days[s.dayId];
   if (b.rest && (!day.video || store.cfg.autoRestVideo)) {
@@ -132,16 +168,56 @@ function toggleDone(btn) {
       if (roundDone) startRest(b.rest, `Отдых · раунд ${si + 1} готов`);
     }
   }
-  // проставить вес в следующих подходах, если он поменялся
-  const later = $$(`.set[data-k="${k}"]`).filter(r2 => +r2.dataset.s > si && !r2.classList.contains('done'));
-  later.forEach(r2 => { const w = r2.querySelector('[data-f="w"]'); if (w && v.w) w.value = v.w; });
+  propagateWeight(k, si, w);
+}
+// вес из сделанного подхода становится подсказкой для следующих подходов этого упражнения
+function propagateWeight(k, si, w) {
+  if (!w) return;
+  $$(`.set[data-k="${k}"]`).filter(r2 => +r2.dataset.s > si && !r2.classList.contains('done')).forEach(r2 => {
+    const el = r2.querySelector('[data-f="w"]');
+    if (!el) return;
+    if (el.tagName === 'INPUT') { if (!el.value) { el.placeholder = w; delete el.dataset.hint; } }
+    else if (el.classList.contains('auto')) {
+      if (![...el.options].some(o => o.value === w)) el.add(new Option(w, w), 0);
+      el.value = w;
+    }
+  });
+}
+// подсветка следующего подхода и счётчик
+function refreshMarks() {
+  const s = curSession();
+  if (!s) return;
+  $$('section.blk[data-blk]').forEach(sec => {
+    sec.querySelectorAll('.set.next').forEach(x => x.classList.remove('next'));
+    const b = blockOf(s, +sec.dataset.blk);
+    const maxSets = Math.max(...b.items.map(it => itemSets(b, it)));
+    for (let si = 0; si < maxSets; si++) {
+      for (let i = 0; i < b.items.length; i++) {
+        if (si >= itemSets(b, b.items[i])) continue;
+        if (!s.entries[`b${b.idx}i${i}`]?.sets?.[si]?.done) { sec.querySelector(`.set[data-k="b${b.idx}i${i}"][data-s="${si}"]`)?.classList.add('next'); return; }
+      }
+    }
+  });
+  const pr = V.sessionProgress(s);
+  const p = $('#wkprog'), t = $('#wkprog-t');
+  if (p) { p.value = pr.done; p.max = pr.planned; }
+  if (t) t.textContent = `${pr.done} из ${pr.planned} подходов`;
 }
 function onSetInput(inp) {
   const row = inp.closest('.set');
   const s = curSession();
+  if (inp.value === 'пояс…') {
+    const kg = num(prompt('Вес на поясе, кг') || '');
+    if (!kg) { inp.selectedIndex = 0; return; }
+    const val = gearStr({ gear: 'пояс', kg });
+    if (![...inp.options].some(o => o.value === val)) inp.add(new Option(val, val), inp.options.length - 1);
+    inp.value = val;
+  }
   const { e } = ensureEntry(s, row.dataset.k);
   const set = e.sets[+row.dataset.s];
   set[inp.dataset.f] = inp.value;
+  inp.classList.remove('auto');
+  if (inp.dataset.f === 'rpe') inp.classList.toggle('empty', !inp.value);
   commit(s);
 }
 
@@ -162,6 +238,7 @@ function finishWorkout() {
       if (L.kind === 'num') val = num(normW(w));
       else if (L.kind === 'ladder') val = L.ladder.find(x => normW(x) === normW(w)) || null;
       else if (L.kind === 'level' || L.kind === 'text') val = w;
+      else if (L.kind === 'gear') val = parseGear(w);
       if (val !== null) { setLoad(e.load, val, 'первая запись'); adopted.push(`${loadTitle(e.load)}: ${loadDisplay(e.load)}`); }
     }
   }
@@ -182,10 +259,12 @@ function acceptDecision(key, btn) {
   const ev = evaluate(key);
   const L = P().loads[key];
   let to = ev.to;
-  if (L.kind === 'level') {
-    const inp = btn.closest('.decision').querySelector('[data-level-for]');
-    to = inp?.value?.trim();
-    if (!to) { inp?.focus(); toast('Впиши новое значение'); return; }
+  const inp = btn.closest('.decision').querySelector('[data-level-for]');
+  if (inp) {
+    const t = inp.value.trim();
+    if (!t) { inp.focus(); toast('Впиши новое значение'); return; }
+    if (L.kind === 'gear') { const kg = num(t); if (!kg) { inp.focus(); toast('Впиши вес в кг'); return; } to = { gear: 'пояс', kg, mod: 0 }; }
+    else to = t;
   }
   if (to === null || to === undefined) return;
   setLoad(key, to, ev.title || '');
@@ -224,7 +303,11 @@ function bind() {
       case 'delsession':
         if (confirm('Удалить эту запись тренировки?')) { if (store.db.sessions[s.id]) deleteSession(s.id); draft = null; location.hash = '#/log'; }
         break;
-      case 'tech': { const it = a.closest('.item').querySelector('.it-tech'); it.hidden = !it.hidden; break; }
+      case 'tech': { const it = a.closest('.item').querySelector('.it-tech'); it.hidden = !it.hidden; a.classList.toggle('on', !it.hidden); break; }
+      case 'cktech': { e.preventDefault(); const f = a.closest('.ck-main').querySelector('.ck-full'); f.hidden = !f.hidden; a.classList.toggle('on', !f.hidden); break; }
+      case 'expand': a.closest('.blk').classList.remove('collapsed'); a.closest('.done-line').remove(); break;
+      case 'back': if (navStack.length > 1) { e.preventDefault(); history.back(); } break;
+      case 'csv': exportCsv(); break;
       case 'checkall': {
         const b = blockOf(s, +a.dataset.b);
         const all = b.items.every((_, i) => s.checks[`b${b.idx}i${i}`]);
@@ -271,11 +354,28 @@ function bind() {
     if (t.matches('[data-check]')) { const s = curSession(); s.checks[t.dataset.check] = t.checked; t.closest('.check').classList.toggle('on', t.checked); commit(s); }
     else if (t.matches('[data-sflag]')) { const s = curSession(); s[t.dataset.sflag] = t.checked; commit(s, true); rerenderKeepScroll(); }
     else if (t.matches('[data-setload]')) { setLoad(t.dataset.setload, t.value, 'вручную'); toast('Вес изменён'); rerenderKeepScroll(); }
-    else if (t.matches('[data-setnum]')) { const v = num(t.value); if (v !== null) { setLoad(t.dataset.setnum, v, 'вручную'); toast('Вес изменён'); rerenderKeepScroll(); } }
+    else if (t.matches('[data-setnum]')) { const v = num(t.value); if (v !== null && v >= 1 && v <= 60) { setLoad(t.dataset.setnum, v, 'вручную'); toast('Вес изменён'); rerenderKeepScroll(); } else toast('Вес — число от 1 до 60 кг'); }
+    else if (t.matches('[data-setgear]')) {
+      const key = t.dataset.setgear, cur = loadValue(key);
+      let g = t.value === 'пояс…' ? (() => { const kg = num(prompt('Вес на поясе, кг') || ''); return kg ? { gear: 'пояс', kg } : null; })() : parseGear(t.value);
+      if (!g) { rerenderKeepScroll(); return; }
+      setLoad(key, { ...g, mod: cur?.mod || 0 }, 'вручную'); toast('Вес изменён'); rerenderKeepScroll();
+    }
+    else if (t.matches('[data-setmod]')) { const key = t.dataset.setmod; setLoad(key, { ...loadValue(key), mod: Number(t.value) }, 'вручную'); toast('Стадия изменена'); rerenderKeepScroll(); }
     else if (t.matches('[data-settext]')) { setLoad(t.dataset.settext, t.value.trim() || null, 'вручную'); toast('Сохранено'); }
     else if (t.matches('[data-link]')) { setLink(t.dataset.link, t.value.trim()); toast('Ссылка сохранена'); rerenderKeepScroll(); }
     else if (t.matches('[data-cfg]')) { store.cfg[t.dataset.cfg] = t.checked; saveCfg(); }
     else if (t.id === 'importfile') importFile(t.files[0]);
+  });
+
+  document.addEventListener('keydown', e => {
+    if (e.key !== 'Enter' || !e.target.matches('.set [data-f]')) return;
+    e.preventDefault();
+    const row = e.target.closest('.set');
+    const fields = [...row.querySelectorAll('[data-f]')];
+    const i = fields.indexOf(e.target);
+    if (i < fields.length - 1) fields[i + 1].focus();
+    else row.querySelector('[data-done]').click();
   });
 
   document.addEventListener('submit', e => {
@@ -299,7 +399,7 @@ function bind() {
     }
   });
 
-  addEventListener('hashchange', () => { closeModal(); render(); scrollTo(0, 0); });
+  addEventListener('hashchange', onNav);
   // часы тренировки
   setInterval(() => {
     const el = $('#elapsed'), s = curSession();
@@ -313,6 +413,27 @@ function exportAll() {
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
   a.download = `training-${todayStr()}.json`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+}
+function exportCsv() {
+  const head = ['дата', 'день', 'тренировка', 'блок', 'упражнение', 'подход', 'вес', 'повторы', 'RPE', 'вводная', 'спал <6 ч', 'заметка'];
+  const rows = [head];
+  for (const s of sessionsSorted()) {
+    const blocks = dayBlocks(s.dayId);
+    Object.entries(s.entries || {}).sort(([a], [b]) => a.localeCompare(b, 'en', { numeric: true })).forEach(([k, e]) => {
+      const m = /^b(\d+)i(\d+)$/.exec(k);
+      const blk = blocks[+m[1]];
+      e.sets.forEach((x, i) => {
+        if (!x.done) return;
+        rows.push([s.date, s.dayId, P().days[s.dayId]?.title || '', blk?.title || '', P().exercises[e.ex]?.name || e.ex, i + 1, x.w || '', x.r || '', String(x.rpe || '').replace('.', ','), s.intro ? 'да' : '', s.sleepShort ? 'да' : '', i === 0 && k === Object.keys(s.entries)[0] ? (s.note || '') : '']);
+      });
+    });
+  }
+  const csv = '\ufeff' + rows.map(r => r.map(c => { const t = String(c); return /[;"\n]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t; }).join(';')).join('\r\n');
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
+  a.download = `тренировки-${todayStr()}.csv`;
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 2000);
 }
@@ -340,6 +461,7 @@ onChange(kind => {
     rerenderKeepScroll();
   }
 });
+navStack.push(location.hash || '#/today');
 render();
 startAutoSync();
 if (hasRemote()) sync();
