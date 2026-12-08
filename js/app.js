@@ -1,0 +1,346 @@
+// Точка входа: маршруты, обработка нажатий, жизненный цикл тренировки
+import { store, load, saveCfg, onChange, sync, startAutoSync, hasRemote, putSession, deleteSession, setLoad, setIssue, setSettings, setLink, putMeasure, setProgram, replaceAll, resetLocal } from './store.js';
+import { $, $$, esc, todayStr, addDays, num, fmtNum, normW, uid, debounce, toast, unlockAudio, beep, fmtDur } from './util.js';
+import { P, dayInfo, dayBlocks, itemSets, evaluate, loadDisplay, loadValue, prefillWeight, stepValue, loadTitle } from './rules.js';
+import * as V from './views.js';
+import { startRest, stopRest, openBlockTimer, keepAwake } from './timer.js';
+
+const main = () => $('#main');
+let route = { name: 'today', args: [] };
+let draft = null; // тренировка, которая ещё не сохранена (нет ни одной отметки)
+
+// ---------- каркас ----------
+const NAV = [
+  ['today', 'Сегодня', 'M3 10l9-7 9 7v10a1 1 0 0 1-1 1h-5v-6h-6v6H4a1 1 0 0 1-1-1z'],
+  ['program', 'Программа', 'M4 4h16v4H4zM4 10h16v4H4zM4 16h10v4H4z'],
+  ['exercises', 'Упражнения', 'M6 8h2v8H6zM16 8h2v8h-2zM8 11h8v2H8zM3 10h2v4H3zM19 10h2v4h-2z'],
+  ['log', 'Журнал', 'M5 3h11l3 3v15H5zM8 9h8M8 13h8M8 17h5'],
+  ['measures', 'Замеры', 'M3 17l5-5 4 4 8-8M15 8h5v5', 'desk'],
+  ['issues', 'Если болит', 'M12 3l10 18H2zM12 10v5M12 18v.5', 'desk'],
+  ['ref', 'Справочник', 'M5 4h10a4 4 0 0 1 4 4v12H9a4 4 0 0 1-4-4zM9 20V8', 'desk'],
+  ['settings', 'Настройки', 'M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8zM12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1', 'desk'],
+  ['more', 'Ещё', 'M5 12h.01M12 12h.01M19 12h.01', 'mob'],
+];
+function shell() {
+  document.body.innerHTML = `
+  <aside id="side"><div class="brand"><span class="logo">●</span> Тренировки</div>
+    <nav>${NAV.filter(n => n[3] !== 'mob').map(n => `<a href="#/${n[0]}" data-nav="${n[0]}"><svg viewBox="0 0 24 24"><path d="${n[2]}"/></svg>${n[1]}</a>`).join('')}</nav>
+    <div id="side-sync"></div></aside>
+  <header id="top"><div class="brand"><span class="logo">●</span> Тренировки</div><div id="top-sync"></div></header>
+  <main id="main"></main>
+  <nav id="tabbar">${NAV.filter(n => n[3] !== 'desk').map(n => `<a href="#/${n[0]}" data-nav="${n[0]}"><svg viewBox="0 0 24 24"><path d="${n[2]}"/></svg><span>${n[1]}</span></a>`).join('')}</nav>
+  <div id="modal" hidden></div>`;
+}
+function paintSync() {
+  const pill = V.syncPill();
+  $('#side-sync').innerHTML = pill;
+  $('#top-sync').innerHTML = pill;
+}
+
+// ---------- маршруты ----------
+function parseHash() {
+  const h = location.hash.replace(/^#\/?/, '');
+  const [name, ...args] = h.split('/');
+  return { name: name || 'today', args: args.map(decodeURIComponent) };
+}
+function render() {
+  route = parseHash();
+  paintSync();
+  $$('[data-nav]').forEach(a => a.classList.toggle('on', a.dataset.nav === route.name || (route.name === 'workout' && a.dataset.nav === 'today') || (route.name === 'exercise' && a.dataset.nav === 'exercises') || (['measures', 'issues', 'ref', 'settings'].includes(route.name) && a.dataset.nav === 'more' && innerWidth < 900)));
+  if (!P()) { main().innerHTML = V.viewSetup(); return; }
+  const a = route.args;
+  let html;
+  switch (route.name) {
+    case 'workout': html = V.viewWorkout(getSession(a[0])); break;
+    case 'program': html = V.viewProgram(a[0]); break;
+    case 'exercises': html = V.viewExercises(); break;
+    case 'exercise': html = V.viewExercise(a[0], a[1]); break;
+    case 'log': html = V.viewLog(); break;
+    case 'measures': html = V.viewMeasures(); break;
+    case 'issues': html = V.viewIssues(); break;
+    case 'ref': html = V.viewRef(); break;
+    case 'settings': html = V.viewSettings(); break;
+    case 'more': html = V.viewMore(); break;
+    default: html = V.viewToday(a[0] || todayStr());
+  }
+  main().innerHTML = html;
+  if (route.name === 'workout') { const s = getSession(a[0]); if (s.startedAt && !s.completed) keepAwake(true); }
+  else keepAwake(false);
+}
+function rerenderKeepScroll() {
+  const y = scrollY;
+  render();
+  scrollTo(0, y);
+}
+
+// ---------- тренировка ----------
+function getSession(id) {
+  const saved = store.db.sessions[id];
+  if (saved && !saved.deleted) return saved;
+  if (draft?.id === id) return draft;
+  const [date, dayId] = id.split('_');
+  const info = dayInfo(date);
+  draft = { id, date, dayId, intro: info.intro, sleepShort: false, entries: {}, checks: {}, completed: false, cycle: P().cycle };
+  return draft;
+}
+function curSession() { return route.name === 'workout' ? getSession(route.args[0]) : null; }
+const saveSession = debounce(s => putSession(s), 600);
+function commit(s, now = false) {
+  if (!s.startedAt) s.startedAt = new Date().toISOString();
+  if (draft?.id === s.id) draft = null;
+  store.db.sessions[s.id] = s;
+  if (now) putSession(s); else saveSession(s);
+}
+function blockOf(s, bIdx) { return dayBlocks(s.dayId)[bIdx]; }
+function ensureEntry(s, k) {
+  const m = /^b(\d+)i(\d+)$/.exec(k);
+  const b = blockOf(s, +m[1]), it = b.items[+m[2]];
+  if (!s.entries[k]) {
+    const n = itemSets(b, it);
+    s.entries[k] = { ex: it.ex, load: it.load || null, planned: n, noGate: !!it.noGate, sets: Array.from({ length: n }, () => ({})) };
+  }
+  return { e: s.entries[k], b, it };
+}
+function readRow(row) {
+  const get = f => row.querySelector(`[data-f="${f}"]`);
+  return { w: get('w')?.value ?? '', r: get('r')?.value ?? '', rpe: get('rpe')?.value ?? '', rPh: get('r')?.placeholder ?? '' };
+}
+function toggleDone(btn) {
+  const row = btn.closest('.set');
+  const s = curSession();
+  const k = row.dataset.k, si = +row.dataset.s;
+  const { e, b, it } = ensureEntry(s, k);
+  const set = e.sets[si];
+  const v = readRow(row);
+  if (set.done) { set.done = false; row.classList.remove('done'); commit(s); return; }
+  let r = v.r;
+  if (!r && /^\d+([.,]\d+)?$/.test(v.rPh)) { r = v.rPh; row.querySelector('[data-f="r"]').value = r; }
+  if (!r) { row.querySelector('[data-f="r"]').focus(); toast('Впиши, сколько получилось'); return; }
+  Object.assign(set, { w: v.w, r, rpe: v.rpe, done: true, at: new Date().toISOString() });
+  row.classList.add('done');
+  commit(s);
+  // отдых
+  const day = P().days[s.dayId];
+  if (b.rest && (!day.video || store.cfg.autoRestVideo)) {
+    if (b.kind === 'sets') startRest(b.rest);
+    else {
+      const roundDone = b.items.every((x, i) => {
+        const n = itemSets(b, x);
+        if (si >= n) return true;
+        return s.entries[`b${b.idx}i${i}`]?.sets?.[si]?.done;
+      });
+      if (roundDone) startRest(b.rest, `Отдых · раунд ${si + 1} готов`);
+    }
+  }
+  // проставить вес в следующих подходах, если он поменялся
+  const later = $$(`.set[data-k="${k}"]`).filter(r2 => +r2.dataset.s > si && !r2.classList.contains('done'));
+  later.forEach(r2 => { const w = r2.querySelector('[data-f="w"]'); if (w && v.w) w.value = v.w; });
+}
+function onSetInput(inp) {
+  const row = inp.closest('.set');
+  const s = curSession();
+  const { e } = ensureEntry(s, row.dataset.k);
+  const set = e.sets[+row.dataset.s];
+  set[inp.dataset.f] = inp.value;
+  commit(s);
+}
+
+// завершение: первая запись становится текущим весом, затем — решения по правилам
+function finishWorkout() {
+  const s = curSession();
+  s.completed = true;
+  s.endedAt = new Date().toISOString();
+  if (!s.startedAt) s.startedAt = s.endedAt;
+  const adopted = [];
+  if (!s.intro) {
+    for (const e of Object.values(s.entries)) {
+      if (!e.load || loadValue(e.load) !== null) continue;
+      const L = P().loads[e.load];
+      const w = e.sets.find(x => x.done && x.w)?.w;
+      if (!w) continue;
+      let val = null;
+      if (L.kind === 'num') val = num(normW(w));
+      else if (L.kind === 'ladder') val = L.ladder.find(x => normW(x) === normW(w)) || null;
+      else if (L.kind === 'level' || L.kind === 'text') val = w;
+      if (val !== null) { setLoad(e.load, val, 'первая запись'); adopted.push(`${loadTitle(e.load)}: ${loadDisplay(e.load)}`); }
+    }
+  }
+  commit(s, true);
+  stopRest(); keepAwake(false);
+  const keys = [...new Set(Object.values(s.entries).map(e => e.load).filter(Boolean))];
+  const dec = s.intro || s.sleepShort ? [] : keys.map(k => ({ k, ev: evaluate(k) })).filter(x => x.ev.status === 'up' || x.ev.status === 'down');
+  const sets = Object.values(s.entries).reduce((a, e) => a + e.sets.filter(x => x.done).length, 0);
+  showModal(`<h2>Тренировка завершена</h2>
+    <p>${sets} подходов · ${fmtDur(new Date(s.endedAt) - new Date(s.startedAt))}${s.intro ? ' · вводная, в счёт прибавки не идёт' : ''}${s.sleepShort ? ' · спал меньше 6 ч, в счёт прибавки не идёт' : ''}</p>
+    ${adopted.length ? `<p class="small"><b>Записаны текущие веса:</b><br>${adopted.map(esc).join('<br>')}</p>` : ''}
+    ${dec.length ? `<h3>Правила сработали</h3><div id="modal-dec"></div>` : '<p class="muted">Правила прибавки сегодня не сработали — веса остаются.</p>'}
+    <div class="row gap mt"><button class="btn primary grow" data-act="closemodal-home">Готово</button></div>`);
+  if (dec.length) $('#modal-dec').innerHTML = dec.map(x => V.decisionBanner(x.k, x.ev, true)).join('');
+}
+
+function acceptDecision(key, btn) {
+  const ev = evaluate(key);
+  const L = P().loads[key];
+  let to = ev.to;
+  if (L.kind === 'level') {
+    const inp = btn.closest('.decision').querySelector('[data-level-for]');
+    to = inp?.value?.trim();
+    if (!to) { inp?.focus(); toast('Впиши новое значение'); return; }
+  }
+  if (to === null || to === undefined) return;
+  setLoad(key, to, ev.title || '');
+  toast(`${loadTitle(key)}: ${loadDisplay(key)}`);
+  btn.closest('.decision').outerHTML = `<div class="decision done">✓ ${esc(loadTitle(key))}: ${esc(loadDisplay(key))}</div>`;
+}
+
+// ---------- модальное окно ----------
+function showModal(html) {
+  const m = $('#modal');
+  m.innerHTML = `<div class="modal-card">${html}</div>`;
+  m.hidden = false;
+  document.body.classList.add('modal-open');
+}
+function closeModal() { $('#modal').hidden = true; document.body.classList.remove('modal-open'); }
+
+// ---------- события ----------
+function bind() {
+  document.addEventListener('click', e => {
+    unlockAudio();
+    const done = e.target.closest('[data-done]');
+    if (done) { toggleDone(done); return; }
+    const a = e.target.closest('[data-act]');
+    if (!a) return;
+    const act = a.dataset.act;
+    const s = curSession();
+    switch (act) {
+      case 'start': commit(s, true); keepAwake(true); rerenderKeepScroll(); break;
+      case 'finish': {
+        const all = Object.values(s.entries), done = all.reduce((n, e) => n + e.sets.filter(x => x.done).length, 0);
+        const planned = dayBlocks(s.dayId).filter(b => b.items && b.kind !== 'check').reduce((n, b) => n + b.items.reduce((m, it) => m + itemSets(b, it), 0), 0);
+        if (done < planned && !confirm(`Отмечено ${done} из ${planned} подходов. Завершить тренировку?`)) break;
+        finishWorkout(); break;
+      }
+      case 'reopen': s.completed = false; s.endedAt = null; commit(s, true); rerenderKeepScroll(); break;
+      case 'delsession':
+        if (confirm('Удалить эту запись тренировки?')) { if (store.db.sessions[s.id]) deleteSession(s.id); draft = null; location.hash = '#/log'; }
+        break;
+      case 'tech': { const it = a.closest('.item').querySelector('.it-tech'); it.hidden = !it.hidden; break; }
+      case 'checkall': {
+        const b = blockOf(s, +a.dataset.b);
+        const all = b.items.every((_, i) => s.checks[`b${b.idx}i${i}`]);
+        b.items.forEach((_, i) => { s.checks[`b${b.idx}i${i}`] = !all; });
+        commit(s); rerenderKeepScroll(); break;
+      }
+      case 'blocktimer': {
+        const b = blockOf(s, +a.dataset.b);
+        const names = b.items.map(it => `${P().exercises[it.ex].name}${it.side ? ' · ' + it.side : ''} — ${it.reps}${it.load && P().loads[it.load].kind !== 'bw' ? ' · ' + loadDisplay(it.load, s.intro) : ''}`);
+        openBlockTimer(b, names, b.title);
+        break;
+      }
+      case 'accept': acceptDecision(a.dataset.key, a); break;
+      case 'closemodal-home': closeModal(); location.hash = '#/today'; break;
+      case 'signal': {
+        const id = a.dataset.id, st = store.db.state.issues[id] || { signals: [] };
+        setIssue(id, { signals: [...new Set([...(st.signals || []), todayStr()])] });
+        if (id === 'neck' && loadValue('neck_effort') !== P().loads.neck_effort.ladder[0]) setLoad('neck_effort', P().loads.neck_effort.ladder[0], 'сигнал шеи');
+        toast('Сигнал записан'); rerenderKeepScroll(); break;
+      }
+      case 'stepnext': { const st = store.db.state.issues[a.dataset.id] || { step: 0 }; setIssue(a.dataset.id, { step: (st.step || 0) + 1, since: todayStr() }); rerenderKeepScroll(); break; }
+      case 'stepback': { const st = store.db.state.issues[a.dataset.id]; setIssue(a.dataset.id, { step: Math.max(0, st.step - 1), since: todayStr() }); rerenderKeepScroll(); break; }
+      case 'stepclear': if (confirm('Вернуть все шаги?')) { setIssue(a.dataset.id, { step: 0, since: null }); rerenderKeepScroll(); } break;
+      case 'delmeasure': { const m = store.db.measures[a.dataset.id]; if (m && confirm('Удалить замер?')) { putMeasure({ ...m, deleted: true }); rerenderKeepScroll(); } break; }
+      case 'pastopen': location.hash = `#/workout/${$('#pastdate').value}_${$('#pastday').value}`; break;
+      case 'testsound': unlockAudio(); beep(988, 180); beep(1318, 300, 0.25); navigator.vibrate?.(200); break;
+      case 'export': exportAll(); break;
+      case 'reset': if (confirm('Стереть все данные на этом устройстве? То, что уже в GitHub, останется.')) resetLocal(); break;
+    }
+  });
+
+  document.addEventListener('input', e => {
+    const t = e.target;
+    if (t.matches('.set [data-f]')) onSetInput(t);
+    else if (t.matches('[data-snote]')) { const s = curSession(); s.note = t.value; commit(s); }
+    else if (t.id === 'exsearch') {
+      const q = t.value.toLowerCase();
+      $$('#exlist .ex-row').forEach(r => { r.hidden = !r.textContent.toLowerCase().includes(q); });
+    }
+  });
+
+  document.addEventListener('change', e => {
+    const t = e.target;
+    if (t.matches('[data-check]')) { const s = curSession(); s.checks[t.dataset.check] = t.checked; t.closest('.check').classList.toggle('on', t.checked); commit(s); }
+    else if (t.matches('[data-sflag]')) { const s = curSession(); s[t.dataset.sflag] = t.checked; commit(s, true); rerenderKeepScroll(); }
+    else if (t.matches('[data-setload]')) { setLoad(t.dataset.setload, t.value, 'вручную'); toast('Вес изменён'); rerenderKeepScroll(); }
+    else if (t.matches('[data-setnum]')) { const v = num(t.value); if (v !== null) { setLoad(t.dataset.setnum, v, 'вручную'); toast('Вес изменён'); rerenderKeepScroll(); } }
+    else if (t.matches('[data-settext]')) { setLoad(t.dataset.settext, t.value.trim() || null, 'вручную'); toast('Сохранено'); }
+    else if (t.matches('[data-link]')) { setLink(t.dataset.link, t.value.trim()); toast('Ссылка сохранена'); rerenderKeepScroll(); }
+    else if (t.matches('[data-cfg]')) { store.cfg[t.dataset.cfg] = t.checked; saveCfg(); }
+    else if (t.id === 'importfile') importFile(t.files[0]);
+  });
+
+  document.addEventListener('submit', e => {
+    const f = e.target;
+    e.preventDefault();
+    const fd = Object.fromEntries(new FormData(f));
+    if (f.id === 'ghform') {
+      store.cfg.owner = fd.owner.trim(); store.cfg.repo = fd.repo.trim(); store.cfg.token = fd.token.trim();
+      saveCfg();
+      sync().then(() => { toast(store.meta.lastError ? `Ошибка: ${store.meta.lastError}` : 'Синхронизировано'); render(); });
+    } else if (f.id === 'cycleform') {
+      setSettings({ startDate: fd.startDate, introWeeks: Number(fd.introWeeks) });
+      toast('Сохранено'); render();
+    } else if (f.dataset.measure) {
+      const m = P().measures.find(x => x.id === f.dataset.measure);
+      const v = {};
+      m.fields.forEach(fl => { if (fd[fl.k] !== '') v[fl.k] = fd[fl.k]; });
+      if (!Object.keys(v).length) { toast('Пусто — нечего записывать'); return; }
+      putMeasure({ id: uid(), type: m.id, date: fd.date || todayStr(), v });
+      toast('Замер записан'); rerenderKeepScroll();
+    }
+  });
+
+  addEventListener('hashchange', () => { closeModal(); render(); scrollTo(0, 0); });
+  // часы тренировки
+  setInterval(() => {
+    const el = $('#elapsed'), s = curSession();
+    if (el && s?.startedAt && !s.endedAt) el.textContent = fmtDur(Date.now() - new Date(s.startedAt));
+  }, 30000);
+}
+
+// ---------- выгрузка / загрузка ----------
+function exportAll() {
+  const blob = new Blob([JSON.stringify({ exportedAt: new Date().toISOString(), ...store.db }, null, 1)], { type: 'application/json' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `training-${todayStr()}.json`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+}
+async function importFile(file) {
+  if (!file) return;
+  try {
+    const j = JSON.parse(await file.text());
+    if (j.days && j.loads) { setProgram(j, true); toast('Программа загружена'); }
+    else if (j.program && j.sessions) { replaceAll(j); toast('Данные загружены'); }
+    else throw new Error('не похоже на файл программы или выгрузку');
+    render();
+  } catch (e) { toast(`Не удалось: ${e.message}`); }
+}
+
+// ---------- запуск ----------
+load();
+shell();
+bind();
+onChange(kind => {
+  paintSync();
+  if (kind === 'all' || kind === 'program') {
+    const a = document.activeElement;
+    if (a && a.closest('#main') && /INPUT|TEXTAREA|SELECT/.test(a.tagName)) return; // не мешать вводу
+    if (route.name === 'workout') return; // запись тренировки не перерисовываем из-за синхронизации
+    rerenderKeepScroll();
+  }
+});
+render();
+startAutoSync();
+if (hasRemote()) sync();
+if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});

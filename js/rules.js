@@ -1,0 +1,364 @@
+// Календарь цикла, текущие веса и проверка правил прибавки
+import { store } from './store.js';
+import { daysBetween, dow, todayStr, addDays, normW, num, fmtNum, fmtDate } from './util.js';
+
+export const P = () => store.db.program;
+
+// ---------- календарь ----------
+export function settings() {
+  const d = P()?.defaults || {};
+  const s = store.db.state.settings || {};
+  return { startDate: s.startDate || d.startDate, introWeeks: s.introWeeks ?? d.introWeeks ?? 0, weeks: d.weeks || 6 };
+}
+export function dayInfo(date) {
+  const { startDate, introWeeks, weeks } = settings();
+  const diff = daysBetween(startDate, date);
+  const weekNo = Math.floor(diff / 7) + 1;
+  const wtype = weekNo >= 1 ? ((weekNo - 1) % 2) + 1 : 1;
+  const intro = weekNo >= 1 && weekNo <= introWeeks;
+  const d = dow(date);
+  let dayId = null, kind = 'rest';
+  if (d === 1) { dayId = `W${wtype}D1`; kind = 'train'; }
+  else if (d === 2) { dayId = 'TUE'; kind = 'train'; }
+  else if (d === 3) kind = 'coach';
+  else if (d === 4) { dayId = `W${wtype}D3`; kind = 'train'; }
+  else if (d === 5) { dayId = `W${wtype}D4`; kind = 'train'; }
+  return { weekNo, wtype, intro, dayId, kind, weeks, before: weekNo < 1, after: weekNo > weeks };
+}
+
+// ---------- блоки дня ----------
+export function dayBlocks(dayId) {
+  const p = P();
+  const day = p.days[dayId];
+  if (!day) return [];
+  return day.blocks.map((b, i) => {
+    const blk = typeof b === 'string' ? { ...p.blocks[b], ref: b } : b;
+    return { ...blk, idx: i };
+  });
+}
+export function itemSets(block, item) {
+  return item.sets ?? block.rounds ?? 1;
+}
+// где используется вес: ключ → список дней
+let usageCache = null, usageFor = null;
+export function usage() {
+  if (usageFor === P()) return usageCache;
+  const u = {};
+  for (const [dayId] of Object.entries(P().days)) {
+    for (const b of dayBlocks(dayId)) for (const it of b.items || []) {
+      if (!it.load) continue;
+      (u[it.load] ||= new Set()).add(dayId);
+    }
+  }
+  usageCache = Object.fromEntries(Object.entries(u).map(([k, v]) => [k, [...v]]));
+  usageFor = P();
+  return usageCache;
+}
+const DAY_SHORT = { TUE: 'Вт', W1D1: 'W1 Пн', W1D3: 'W1 Чт', W1D4: 'W1 Пт', W2D1: 'W2 Пн', W2D3: 'W2 Чт', W2D4: 'W2 Пт' };
+export const dayShort = id => DAY_SHORT[id] || id;
+export function loadTitle(key) {
+  const L = P().loads[key];
+  if (L.label) return L.label;
+  const ex = P().exercises[L.ex];
+  const name = ex?.name || key;
+  // если одно упражнение с разными весами в разные дни — добавить день
+  const twins = Object.entries(P().loads).filter(([k, l]) => l.ex === L.ex && k !== key);
+  if (twins.length) return `${name} · ${(usage()[key] || []).map(dayShort).join(', ')}`;
+  return name;
+}
+
+// ---------- текущий вес ----------
+export function loadValue(key) {
+  const L = P().loads[key];
+  const st = store.db.state.loads[key];
+  return st && st.value !== undefined ? st.value : (L.value ?? null);
+}
+export function loadDisplay(key, intro = false) {
+  const L = P().loads[key];
+  if (!L) return '';
+  if (intro && L.intro) return L.intro;
+  const v = loadValue(key);
+  if (L.kind === 'bw') return 'BW';
+  if (L.kind === 'text') return v || '';
+  if (v === null || v === '') return L.range ? `подобрать: ${L.range}` : 'записать';
+  if (L.kind === 'num') return `${fmtNum(v)} ${L.unit || 'кг'}`;
+  return String(v);
+}
+// что подставить в поле «вес» при записи подхода
+export function prefillWeight(key, intro) {
+  const L = P().loads[key];
+  if (!L || L.kind === 'bw') return '';
+  if (L.kind === 'text') return loadValue(key) || '';
+  if (intro && L.intro) {
+    // конкретное облегчённое значение подставляем, общее правило («на 1–2 кг легче») — нет
+    if (L.kind === 'ladder' && (L.ladder.includes(L.intro) || /^\d/.test(L.intro) || L.intro === 'без жилета')) return L.intro;
+    return '';
+  }
+  const v = loadValue(key);
+  if (v === null || v === '') return '';
+  return L.kind === 'num' ? `${fmtNum(v)} кг` : String(v);
+}
+export function sameLoad(key, w) {
+  const L = P().loads[key];
+  if (L.kind === 'bw' || L.kind === 'text') return true;
+  const v = loadValue(key);
+  if (v === null || v === '') return false;
+  if (L.kind === 'num') return num(normW(w)) === Number(v);
+  return normW(w) === normW(v);
+}
+function ladderIdx(key) {
+  const L = P().loads[key];
+  return L.ladder.findIndex(x => normW(x) === normW(loadValue(key)));
+}
+export function lastChange(key) {
+  const h = store.db.state.loads[key]?.history;
+  return h?.length ? h[h.length - 1].date : null;
+}
+
+// ---------- записи по весу ----------
+export function sessionsSorted() {
+  return Object.values(store.db.sessions).filter(s => !s.deleted).sort((a, b) => (a.date + (a.startedAt || '')).localeCompare(b.date + (b.startedAt || '')));
+}
+// все записи упражнения с этим весом: [{session, entry}]
+export function entriesFor(key, { gateOnly = false } = {}) {
+  const rule = P().loads[key]?.rule || {};
+  const out = [];
+  for (const s of sessionsSorted()) {
+    for (const e of Object.values(s.entries || {})) {
+      if (e.load !== key) continue;
+      if (!e.sets?.some(x => x.done)) continue;
+      if (gateOnly) {
+        if (!s.completed || s.intro || s.sleepShort || e.noGate) continue;
+        if (rule.days && !rule.days.includes(s.dayId)) continue;
+      }
+      out.push({ s, e });
+    }
+  }
+  return out;
+}
+export function entryStats(e) {
+  const done = e.sets.filter(x => x.done);
+  const reps = done.map(x => num(x.r) ?? 0);
+  const rpes = done.map(x => num(x.rpe)).filter(x => x !== null);
+  return {
+    done: done.length, planned: e.planned ?? e.sets.length,
+    reps, sum: reps.reduce((a, b) => a + b, 0), min: reps.length ? Math.min(...reps) : 0,
+    rpeMax: rpes.length ? Math.max(...rpes) : null, hasRpe: rpes.length > 0,
+    weights: [...new Set(done.map(x => x.w || ''))],
+  };
+}
+export function entryAtCurrent(key, e) {
+  return e.sets.filter(x => x.done).every(x => sameLoad(key, x.w ?? ''));
+}
+export function entrySummary(key, e) {
+  const st = entryStats(e);
+  const L = P().loads[key];
+  const w = L && L.kind !== 'bw' ? (st.weights.join(' / ') || '—') : '';
+  const r = e.sets.filter(x => x.done).map(x => x.r || '?').join('·');
+  return `${w ? w + ' × ' : ''}${r}${st.rpeMax !== null ? ` @${fmtNum(st.rpeMax)}` : ''}`;
+}
+
+// ---------- проверка правила ----------
+function ruleFor(key) {
+  const L = P().loads[key];
+  let r = { ...(L.rule || {}) };
+  if (L.kind === 'ladder' && r.fromIdx) {
+    const i = ladderIdx(key);
+    for (const o of r.fromIdx) if (i >= o.idx) r = { ...r, ...o };
+  }
+  return r;
+}
+function checkEntry(r, e) {
+  const st = entryStats(e);
+  const why = [];
+  if (r.allDone && st.done < st.planned) why.push(`сделано ${st.done} из ${st.planned}`);
+  if (r.minEach && st.min < r.minEach) why.push(`есть подход меньше ${r.minEach}`);
+  if (r.sum && st.sum < r.sum) why.push(`сумма ${st.sum} < ${r.sum}`);
+  if (r.rpeMax) {
+    if (!st.hasRpe) why.push('не указан RPE');
+    else if (st.rpeMax > r.rpeMax) why.push(`RPE ${fmtNum(st.rpeMax)} > ${fmtNum(r.rpeMax)}`);
+  }
+  return { ok: why.length === 0, why, st };
+}
+function signals(id) { return store.db.state.issues[id]?.signals || []; }
+
+// Шаги по весу: вверх / вниз
+export function stepValue(key, dir, n = 1) {
+  const L = P().loads[key];
+  const v = loadValue(key);
+  if (L.kind === 'num') {
+    if (v === null) return null;
+    const nv = Math.round((Number(v) + dir * n * (L.step || 1)) * 10) / 10;
+    if (nv < 1 || (L.max && nv > L.max)) return null;
+    return nv;
+  }
+  if (L.kind === 'ladder') {
+    const i = ladderIdx(key);
+    if (i < 0) return null;
+    const j = i + dir * n;
+    if (j < 0 || j >= L.ladder.length) return null;
+    return L.ladder[j];
+  }
+  return null; // level: новое значение вводится руками
+}
+
+// Главная функция: что сейчас говорит правило по этому весу.
+// status: up | down | wait | cap | none
+export function evaluate(key) {
+  const L = P().loads[key];
+  if (!L || !L.rule) return { status: 'none' };
+  const r = ruleFor(key);
+  if (r.type === 'cap') return { status: 'cap', text: r.text };
+  const today = todayStr();
+
+  if (r.type === 'quiet') {
+    const sig = signals(r.signal);
+    const since = [lastChange(key), sig[sig.length - 1], settings().startDate].filter(Boolean).sort().pop();
+    const passed = daysBetween(since, today);
+    const next = stepValue(key, 1);
+    if (next && passed >= r.days) return { status: 'up', to: next, title: `${r.days / 7} недели без сигнала шеи`, detail: `Спокойно с ${fmtDate(since)}.` };
+    return { status: 'wait', detail: next ? `Спокойных дней: ${Math.max(0, passed)} из ${r.days}` : 'Последняя ступень' };
+  }
+
+  const all = entriesFor(key, { gateOnly: true });
+  const cur = all.filter(x => entryAtCurrent(key, x.e));
+  const v = loadValue(key);
+
+  // вес ещё не выбран
+  if (v === null || v === '') return { status: 'wait', detail: 'Вес ещё не записан — первая запись станет текущим весом.' };
+
+  if (r.type === 'pullups') return evalPullups(key, cur);
+
+  // сигнал шеи после последнего изменения → шаг назад (переноски)
+  if (r.quietSignal) {
+    const sig = signals(r.quietSignal);
+    const lastSig = sig[sig.length - 1];
+    if (lastSig && (!lastChange(key) || lastSig > lastChange(key)) && daysBetween(lastSig, today) < 14) {
+      const down = stepValue(key, -1);
+      if (down) return { status: 'down', to: down, title: 'Сигнал шеи', detail: `Сигнал ${fmtDate(lastSig)} → на ступень назад, вверх — через две спокойные недели.` };
+    }
+  }
+
+  // первый подход ниже порога → вниз (дипы)
+  if (r.down?.firstSetBelow && cur.length) {
+    const e = cur[cur.length - 1].e;
+    const first = e.sets.find(x => x.done);
+    if (first && (num(first.r) ?? 99) < r.down.firstSetBelow) {
+      const down = stepValue(key, -1);
+      if (down) return { status: 'down', to: down, title: `Первый подход < ${r.down.firstSetBelow}`, detail: `${fmtDate(cur[cur.length - 1].s.date)}: ${first.r} повт.` };
+    }
+  }
+
+  const checks = cur.map(x => ({ ...x, c: checkEntry(r, x.e) }));
+  const lastN = checks.slice(-(r.n || 1));
+  const recent = checks.slice(-3).map(x => ({ date: x.s.date, ok: x.c.ok, why: x.c.why, sum: entrySummary(key, x.e) }));
+
+  let quietOk = true;
+  if (r.quietSignal) {
+    const sig = signals(r.quietSignal);
+    const lastSig = sig[sig.length - 1];
+    quietOk = !lastSig || daysBetween(lastSig, today) >= (r.quietDays || 14);
+  }
+
+  if (lastN.length === (r.n || 1) && lastN.every(x => x.c.ok) && quietOk) {
+    const up = stepValue(key, 1);
+    const upText = L.kind === 'level' ? L.next : null;
+    if (up !== null || upText) {
+      return { status: 'up', to: up, toText: upText, title: 'Условие прибавки выполнено', detail: lastN.map(x => fmtDate(x.s.date)).join(', '), recent };
+    }
+    return { status: 'wait', detail: 'Условие выполнено, но это последняя ступень.', recent };
+  }
+
+  // застой: три тренировки подряд без прироста
+  if (r.stall && checks.length >= 4) {
+    const metric = x => [x.c.st.sum, -(x.c.st.rpeMax ?? 10)];
+    const better = (a, b) => a[0] > b[0] || (a[0] === b[0] && a[1] > b[1]);
+    let best = metric(checks[0]);
+    const improved = [];
+    for (let i = 1; i < checks.length; i++) {
+      const m = metric(checks[i]);
+      improved.push(better(m, best));
+      if (better(m, best)) best = m;
+    }
+    if (improved.slice(-3).every(x => !x)) {
+      const down = stepValue(key, -1);
+      if (down !== null || L.kind === 'level') {
+        return { status: 'down', to: down, toText: L.kind === 'level' ? 'на ступень легче' : null, title: 'Застой: три тренировки без прироста', detail: 'Шаг назад, без продавливания.', recent };
+      }
+    }
+  }
+
+  if (!quietOk) return { status: 'wait', detail: 'Ждём две спокойные недели после сигнала шеи.', recent };
+  const need = r.n || 1;
+  const okInRow = (() => { let c = 0; for (let i = checks.length - 1; i >= 0 && checks[i].c.ok; i--) c++; return c; })();
+  return { status: 'wait', detail: checks.length ? `Подряд выполнено: ${Math.min(okInRow, need)} из ${need}` : 'Ещё нет зачётных тренировок на этом весе.', recent };
+}
+
+function evalPullups(key, cur) {
+  const today = todayStr();
+  const checks = cur.map(x => {
+    const st = entryStats(x.e);
+    const ok = st.done >= 4 && st.min >= 5 && st.hasRpe && st.rpeMax <= 8;
+    const why = [];
+    if (st.done < 4) why.push(`сделано ${st.done} из 4`);
+    if (st.min < 5) why.push('не все по 5');
+    if (!st.hasRpe) why.push('не указан RPE'); else if (st.rpeMax > 8) why.push(`RPE ${fmtNum(st.rpeMax)} > 8`);
+    const late = x.e.sets.slice(2, 4).some(s => s.done && (num(s.r) ?? 0) < 5) || x.e.sets.slice(2, 4).some(s => !s.done);
+    return { ...x, ok, why, st, late };
+  });
+  const recent = checks.slice(-3).map(x => ({ date: x.s.date, ok: x.ok, why: x.why, sum: entrySummary(key, x.e) }));
+  const last2 = checks.slice(-2);
+  if (last2.length === 2 && last2.every(x => x.ok)) {
+    const skip = last2.every(x => x.st.rpeMax <= 7);
+    const up = stepValue(key, 1, skip ? 2 : 1) ?? stepValue(key, 1);
+    if (up) return { status: 'up', to: up, title: skip ? 'Две тренировки при RPE ≤7 — через ступень' : 'Две тренировки подряд 4 × 5 при RPE ≤8', detail: last2.map(x => fmtDate(x.s.date)).join(', '), recent };
+  }
+  if (last2.length === 2 && last2.every(x => x.late)) {
+    const down = stepValue(key, -2) ?? stepValue(key, -1);
+    if (down) return { status: 'down', to: down, title: 'Застой: в раундах 3–4 не выходит 5 повторов', detail: 'Две тренировки подряд → жилет на две ступени вниз.', recent };
+  }
+  if (checks.length) {
+    const since = [lastChange(key), checks[0].s.date].filter(Boolean).sort().pop();
+    if (daysBetween(since, today) >= 21 && !checks.some(x => x.ok && x.s.date >= addDays(today, -21))) {
+      const down = stepValue(key, -2) ?? stepValue(key, -1);
+      if (down) return { status: 'down', to: down, title: 'Застой: гейт не закрывается три недели', detail: 'Жилет на две ступени вниз, дальше заново.', recent };
+    }
+  }
+  const okInRow = (() => { let c = 0; for (let i = checks.length - 1; i >= 0 && checks[i].ok; i--) c++; return c; })();
+  return { status: 'wait', detail: checks.length ? `Подряд выполнено: ${Math.min(okInRow, 2)} из 2` : 'Ещё нет зачётных тренировок на этом весе.', recent };
+}
+
+// все решения, которые ждут
+export function pendingDecisions() {
+  const out = [];
+  for (const key of Object.keys(P().loads)) {
+    const ev = evaluate(key);
+    if (ev.status === 'up' || ev.status === 'down') out.push({ key, ev });
+  }
+  return out;
+}
+
+// ---------- откаты ----------
+export function activeIssueSteps() {
+  const out = [];
+  for (const iss of P().issues || []) {
+    const st = store.db.state.issues[iss.id];
+    if (st?.step > 0) out.push({ iss, step: st.step, since: st.since });
+  }
+  return out;
+}
+
+// ---------- замеры ----------
+export function measureStatus(m) {
+  const recs = Object.values(store.db.measures).filter(x => x.type === m.id && !x.deleted).sort((a, b) => a.date.localeCompare(b.date));
+  const last = recs[recs.length - 1];
+  const today = todayStr();
+  if (m.every === 'cycle') {
+    const { startDate } = settings();
+    const inCycle = last && last.date >= startDate;
+    return { recs, last, due: !inCycle, text: inCycle ? `в этом цикле: ${fmtDate(last.date)}` : 'в этом цикле ещё нет' };
+  }
+  if (!last) return { recs, last, due: true, text: 'ещё не было' };
+  const next = addDays(last.date, m.every);
+  return { recs, last, due: next <= today, text: next <= today ? `пора (последний ${fmtDate(last.date)})` : `следующий ${fmtDate(next)}` };
+}
