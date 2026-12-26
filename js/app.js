@@ -3,10 +3,12 @@ import { store, load, saveCfg, onChange, sync, startAutoSync, hasRemote, putSess
 import { $, $$, esc, todayStr, addDays, num, fmtNum, normW, uid, debounce, toast, unlockAudio, beep, fmtDur } from './util.js';
 import { P, sessionBlocks, queue, stepSlot, sameSlot, advance, isIntro, itemSets, evaluate, loadDisplay, loadValue, prefillWeight, stepValue, loadTitle, parseGear, gearStr, isManual, entriesFor, sessionsSorted } from './rules.js';
 import * as V from './views.js';
+import { addPhoto, savePhotos, forget, hydrate } from './photos.js';
 import { startRest, stopRest, openBlockTimer, keepAwake } from './timer.js';
 
 const main = () => $('#main');
 let route = { name: 'today', args: [] };
+const mui = { draft: null, chart: {}, cmp: {} }; // экран замеров: открытая форма, график, сравнение фото
 let draft = null; // тренировка, которая ещё не сохранена (нет ни одной отметки)
 
 // ---------- каркас ----------
@@ -57,7 +59,7 @@ function render() {
     case 'exercises': html = V.viewExercises(); break;
     case 'exercise': html = V.viewExercise(a[0], a[1], backTarget()); break;
     case 'log': html = V.viewLog(); break;
-    case 'measures': html = V.viewMeasures(); break;
+    case 'measures': html = V.viewMeasures(mui); break;
     case 'issues': html = V.viewIssues(); break;
     case 'ref': html = V.viewRef(); break;
     case 'settings': html = V.viewSettings(); break;
@@ -66,6 +68,7 @@ function render() {
     default: html = V.viewToday();
   }
   main().innerHTML = html;
+  hydrate(main());
   if (route.name === 'workout') { const s = getSession(a[0]); if (s.startedAt && !s.completed) keepAwake(true); }
   else keepAwake(false);
 }
@@ -382,7 +385,23 @@ function bind() {
       case 'stepnext': { const st = store.db.state.issues[a.dataset.id] || { step: 0 }; setIssue(a.dataset.id, { step: (st.step || 0) + 1, since: todayStr() }); rerenderKeepScroll(); break; }
       case 'stepback': { const st = store.db.state.issues[a.dataset.id]; setIssue(a.dataset.id, { step: Math.max(0, st.step - 1), since: todayStr() }); rerenderKeepScroll(); break; }
       case 'stepclear': if (confirm('Вернуть все шаги?')) { setIssue(a.dataset.id, { step: 0, since: null }); rerenderKeepScroll(); } break;
-      case 'delmeasure': { const m = store.db.measures[a.dataset.id]; if (m && confirm('Удалить замер?')) { putMeasure({ ...m, deleted: true }); rerenderKeepScroll(); } break; }
+case 'delmeasure': {
+        const m = store.db.measures[a.dataset.id];
+        if (!m || !confirm(`Удалить замер от ${m.date.split('-').reverse().join('.')}${m.photos?.length ? ' вместе с фото' : ''}?`)) break;
+        savePhotos([], (m.photos || []).map(p => p.path));
+        putMeasure({ id: m.id, type: m.type, date: m.date, deleted: true }); rerenderKeepScroll(); break;
+      }
+      case 'mnew': closeDraft(); mui.draft = { type: a.dataset.type, id: null, date: todayStr(), v: {}, photos: [], fresh: [] }; rerenderKeepScroll(); break;
+      case 'editmeasure': {
+        const m = store.db.measures[a.dataset.id];
+        closeDraft(); mui.draft = { type: m.type, id: m.id, date: m.date, v: { ...m.v }, photos: [...(m.photos || [])], fresh: [] };
+        rerenderKeepScroll(); $(`#m-${m.type}`).scrollIntoView(); break;
+      }
+      case 'mcancel': closeDraft(); rerenderKeepScroll(); break;
+      case 'phdel': mui.draft.photos.splice(+a.dataset.i, 1); rerenderKeepScroll(); break;
+      case 'photo': showModal(`<img class="ph-full" data-photo="${esc(a.dataset.path)}" alt=""><div class="row between mt"><span class="muted">${esc(a.dataset.cap)}</span><button class="btn" data-act="closemodal">Закрыть</button></div>`); hydrate($('#modal')); break;
+      case 'cmppose': mui.cmp[a.dataset.m] = { pose: a.dataset.pose }; rerenderKeepScroll(); break;
+      case 'mcsv': exportMeasures(); break;
       case 'testsound': unlockAudio(); beep(988, 180); beep(1318, 300, 0.25); navigator.vibrate?.(200); break;
       case 'export': exportAll(); break;
       case 'reset': if (confirm('Стереть все данные на этом устройстве? То, что уже в GitHub, останется.')) resetLocal(); break;
@@ -391,7 +410,8 @@ function bind() {
 
   document.addEventListener('input', e => {
     const t = e.target;
-    if (t.matches('.set [data-f]')) onSetInput(t);
+    if (t.closest('.mform') && mui.draft && t.name) { if (t.name === 'date') mui.draft.date = t.value || todayStr(); else mui.draft.v[t.name] = t.value; }
+    else if (t.matches('.set [data-f]')) onSetInput(t);
     else if (t.matches('[data-snote]')) { const s = curSession(); s.note = t.value; commit(s); }
     else if (t.id === 'exsearch' || t.id === 'swapsearch') {
       const q = t.value.toLowerCase();
@@ -401,7 +421,10 @@ function bind() {
 
   document.addEventListener('change', e => {
     const t = e.target;
-    if (t.matches('[data-check]')) { const s = curSession(); s.checks[t.dataset.check] = t.checked; t.closest('.check').classList.toggle('on', t.checked); commit(s); }
+    if (t.matches('[data-phadd]')) attachPhotos(t);
+    else if (t.matches('[data-mchart]')) { mui.chart[t.dataset.mchart] = t.value; rerenderKeepScroll(); }
+    else if (t.matches('[data-cmp]')) { const box = t.closest('.cmp'); mui.cmp[t.dataset.m] = { pose: t.closest('.card').querySelector('[data-act="cmppose"].strong').dataset.pose, a: box.querySelector('[data-cmp="a"]').value, b: box.querySelector('[data-cmp="b"]').value }; rerenderKeepScroll(); }
+    else if (t.matches('[data-check]')) { const s = curSession(); s.checks[t.dataset.check] = t.checked; t.closest('.check').classList.toggle('on', t.checked); commit(s); }
     else if (t.matches('[data-sflag]')) { const s = curSession(); s[t.dataset.sflag] = t.checked; commit(s, true); rerenderKeepScroll(); }
     else if (t.matches('[data-sdate]')) {
       const s = curSession();
@@ -447,10 +470,20 @@ function bind() {
       toast('Сохранено'); render();
     } else if (f.dataset.measure) {
       const m = P().measures.find(x => x.id === f.dataset.measure);
-      const v = {};
-      m.fields.forEach(fl => { if (fd[fl.k] !== '') v[fl.k] = fd[fl.k]; });
-      if (!Object.keys(v).length) { toast('Пусто — нечего записывать'); return; }
-      putMeasure({ id: uid(), type: m.id, date: fd.date || todayStr(), v });
+const d = mui.draft, v = {};
+      for (const fl of m.fields) {
+        const t = String(fd[fl.k] ?? '').trim();
+        if (!t) continue;
+        const n = fl.text ? t : num(t.replace(/[−–]/g, '-'));
+        if (n === null) { toast(`«${fl.label}»: нужно число`); return; }
+        v[fl.k] = n;
+      }
+      if (!Object.keys(v).length && !d.photos.length) { toast('Пусто — нечего записывать'); return; }
+      const was = (d.id && store.db.measures[d.id]?.photos || []).map(p => p.path), nowP = d.photos.map(p => p.path);
+      savePhotos(nowP.filter(p => !was.includes(p)), was.filter(p => !nowP.includes(p)));
+      d.fresh.filter(p => !nowP.includes(p)).forEach(forget);
+      putMeasure({ id: d.id || uid(), type: m.id, date: fd.date || todayStr(), v, ...(d.photos.length ? { photos: d.photos } : {}) });
+      mui.draft = null;
       toast('Замер записан'); rerenderKeepScroll();
     }
   });
@@ -486,10 +519,34 @@ function exportCsv() {
       });
     });
   }
+  downloadCsv(rows, `тренировки-${todayStr()}.csv`);
+}
+// ---------- замеры ----------
+function closeDraft() { mui.draft?.fresh.forEach(forget); mui.draft = null; }
+async function attachPhotos(inp) {
+  const d = mui.draft, pose = inp.dataset.phadd;
+  for (const f of [...inp.files]) {
+    try {
+      const path = await addPhoto(f, d.type);
+      if (mui.draft !== d) { forget(path); return; }
+      d.photos.push({ path, pose }); d.fresh.push(path);
+    } catch (e) { toast(`Фото не добавлено: ${e.message}`, 5000); }
+  }
+  if (route.name === 'measures') rerenderKeepScroll();
+}
+function exportMeasures() {
+  const rows = [['замер', 'дата', 'показатель', 'значение', 'фото']];
+  for (const m of P().measures) for (const r of V.measureRecs(m)) {
+    m.fields.forEach(f => { const v = r.v?.[f.k]; if (v !== undefined && v !== '') rows.push([m.title, r.date, f.label, String(v).replace('.', ','), '']); });
+    (r.photos || []).forEach(p => rows.push([m.title, r.date, p.pose, '', p.path]));
+  }
+  downloadCsv(rows, `замеры-${todayStr()}.csv`);
+}
+function downloadCsv(rows, name) {
   const csv = '\ufeff' + rows.map(r => r.map(c => { const t = String(c); return /[;"\n]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t; }).join(';')).join('\r\n');
   const a = document.createElement('a');
   a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
-  a.download = `тренировки-${todayStr()}.csv`;
+  a.download = name;
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 2000);
 }
@@ -513,6 +570,7 @@ onChange(kind => {
   if (kind === 'all' || kind === 'program') {
     const a = document.activeElement;
     if (a && a.closest('#main') && /INPUT|TEXTAREA|SELECT/.test(a.tagName)) return; // не мешать вводу
+    if (mui.draft && route.name === 'measures') return; // открыта форма замера
     if (route.name === 'workout') return; // запись тренировки не перерисовываем из-за синхронизации
     rerenderKeepScroll();
   }

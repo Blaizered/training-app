@@ -506,22 +506,86 @@ export function viewLog() {
 }
 
 // ---------- ЗАМЕРЫ ----------
-export function viewMeasures() {
-  const ms = P().measures || [];
+// ui: { draft, chart, cmp } — открытая форма, выбранный показатель графика, выбор для сравнения фото
+const mVal = (r, f) => (f.text ? (r.v?.[f.k] ?? '') : num(r.v?.[f.k]));
+const poses = m => m.photos || ['фото'];
+export function measureRecs(m) {
+  return Object.values(store.db.measures).filter(x => x.type === m.id && !x.deleted).sort((a, b) => a.date.localeCompare(b.date) || (a.updatedAt || '').localeCompare(b.updatedAt || ''));
+}
+const thumb = (p, date) => `<button type="button" class="ph" data-act="photo" data-path="${esc(p.path)}" data-cap="${esc(`${fmtDate(date)} · ${p.pose}`)}"><img data-photo="${esc(p.path)}" alt=""><span>${esc(p.pose)}</span></button>`;
+
+function measureForm(m, recs, d) {
+  const prev = f => { const r = recs.filter(x => x.id !== d.id && x.date <= d.date && mVal(x, f) !== null && mVal(x, f) !== '').pop(); return r ? fmtNum(mVal(r, f)) : ''; };
+  return `<form class="mform" data-measure="${m.id}">
+    <div class="mgrid"><label><span class="lbl">Дата</span><input type="date" class="inp" name="date" value="${esc(d.date)}" max="${todayStr()}"></label>
+    ${m.fields.filter(f => !f.text).map(f => `<label><span class="lbl">${esc(f.label)}</span><input class="inp" name="${f.k}" inputmode="${m.id === 'clasp' ? 'text' : 'decimal'}" value="${esc(d.v[f.k] ?? '')}" placeholder="${prev(f) ? `было ${esc(prev(f))}` : ''}" autocomplete="off"></label>`).join('')}</div>
+    ${m.fields.filter(f => f.text).map(f => `<label class="mt mblock"><span class="lbl">${esc(f.label)}</span><input class="inp" name="${f.k}" value="${esc(d.v[f.k] ?? '')}" autocomplete="off"></label>`).join('')}
+    <div class="lbl mt">Фото</div>
+    <div class="phs">${d.photos.map((p, i) => `<div class="ph-wrap">${thumb(p, d.date)}<button type="button" class="ph-x" data-act="phdel" data-i="${i}" aria-label="Убрать фото">✕</button></div>`).join('')}
+      ${poses(m).map(p => `<label class="ph ph-add">+<span>${esc(p)}</span><input type="file" accept="image/*" multiple hidden data-phadd="${esc(p)}"></label>`).join('')}</div>
+    ${m.photoHint ? `<p class="small muted">${md(m.photoHint)}</p>` : ''}
+    <div class="row gap mt"><button class="btn primary">${d.id ? 'Сохранить изменения' : 'Записать'}</button><button type="button" class="btn ghost" data-act="mcancel">Отмена</button></div></form>`;
+}
+// таблица: строки — показатели, столбцы — даты (новые слева), под числом — изменение к прошлому замеру
+function measureTable(m, recs) {
+  const cols = recs.slice().reverse();
+  const nums = m.fields.filter(f => !f.text), texts = m.fields.filter(f => f.text);
+  const cell = (r, f) => {
+    const val = mVal(r, f);
+    if (val === null) return '<td class="muted">—</td>';
+    const before = recs.slice(0, recs.indexOf(r)).filter(x => mVal(x, f) !== null).pop();
+    const diff = before ? Math.round((val - mVal(before, f)) * 10) / 10 : null;
+    return `<td><b>${esc(fmtNum(val))}</b>${diff === null ? '' : `<small>${diff > 0 ? '+' : diff < 0 ? '−' : ''}${diff ? fmtNum(Math.abs(diff)) : '='}</small>`}</td>`;
+  };
+  const used = nums.filter(f => recs.some(r => mVal(r, f) !== null));
+  return `<div class="mscroll"><table class="tbl mtable"><tr><th></th>${cols.map(r => `<th>${esc(fmtDate(r.date))}<div class="mact"><button class="btn xs ghost" data-act="editmeasure" data-id="${r.id}" title="Изменить">✎</button><button class="btn xs ghost" data-act="delmeasure" data-id="${r.id}" title="Удалить">✕</button></div></th>`).join('')}</tr>
+    ${used.map(f => `<tr><th>${esc(f.label)}</th>${cols.map(r => cell(r, f)).join('')}</tr>`).join('')}
+    ${texts.filter(f => recs.some(r => mVal(r, f))).map(f => `<tr><th>${esc(f.label)}</th>${cols.map(r => `<td class="small">${esc(mVal(r, f))}</td>`).join('')}</tr>`).join('')}
+    ${recs.some(r => r.photos?.length) ? `<tr><th>Фото</th>${cols.map(r => `<td><div class="phs sm">${(r.photos || []).map(p => thumb(p, r.date)).join('') || '—'}</div></td>`).join('')}</tr>` : ''}</table></div>`;
+}
+function measureChart(m, recs, k) {
+  const fs = m.fields.filter(f => !f.text && recs.filter(r => mVal(r, f) !== null).length > 1);
+  if (!fs.length) return '';
+  const f = fs.find(x => x.k === k) || fs[0];
+  const pts = recs.filter(r => mVal(r, f) !== null).map(r => ({ date: r.date, y: mVal(r, f) }));
+  const W = 640, H = 170, pl = 40, pr = 24, pt = 24, pb = 26;
+  const lo = Math.min(...pts.map(p => p.y)), hi = Math.max(...pts.map(p => p.y)), span = hi - lo || 1;
+  const days = daysBetween(pts[0].date, pts[pts.length - 1].date) || 1;
+  const X = p => pl + 10 + (daysBetween(pts[0].date, p.date) / days) * (W - pl - pr - 10);
+  const Y = y => pt + (H - pt - pb) * (1 - (y - lo) / span);
+  return `<div class="chart"><div class="row gap"><span class="lbl">График</span><select class="inp sm" data-mchart="${m.id}">${fs.map(x => `<option value="${x.k}" ${x === f ? 'selected' : ''}>${esc(x.label)}</option>`).join('')}</select></div>
+    <svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(f.label)}"><line x1="${pl}" y1="${Y(hi)}" x2="${W - pr}" y2="${Y(hi)}" class="c-grid"/><line x1="${pl}" y1="${Y(lo)}" x2="${W - pr}" y2="${Y(lo)}" class="c-grid"/>
+    <path d="${pts.map((p, i) => `${i ? 'L' : 'M'}${X(p).toFixed(1)},${Y(p.y).toFixed(1)}`).join(' ')}" class="c-line"/>
+    ${pts.map(p => `<circle cx="${X(p).toFixed(1)}" cy="${Y(p.y).toFixed(1)}" r="4" class="c-dot"><title>${esc(fmtDate(p.date))}: ${fmtNum(p.y)}</title></circle><text x="${X(p).toFixed(1)}" y="${(Y(p.y) - 9).toFixed(1)}" class="c-w" text-anchor="middle">${fmtNum(p.y)}</text>`).join('')}
+    <text x="${pl}" y="${H - 6}" class="c-ax">${esc(fmtDate(pts[0].date))}</text><text x="${W - pr}" y="${H - 6}" class="c-ax" text-anchor="end">${esc(fmtDate(pts[pts.length - 1].date))}</text></svg></div>`;
+}
+// два снимка в одном ракурсе рядом
+function photoCompare(m, recs, sel) {
+  const by = {};
+  recs.forEach(r => (r.photos || []).forEach(p => (by[p.pose] ||= []).push({ ...p, date: r.date })));
+  const ok = Object.keys(by).filter(p => by[p].length > 1);
+  if (!ok.length) return '';
+  const pose = ok.includes(sel?.pose) ? sel.pose : ok[0], list = by[pose];
+  const a = list.find(p => p.path === sel?.a) || list[0], b = list.find(p => p.path === sel?.b) || list[list.length - 1];
+  const pick = (side, cur) => `<select class="inp" data-cmp="${side}" data-m="${m.id}">${list.map(p => `<option value="${esc(p.path)}" ${p === cur ? 'selected' : ''}>${esc(fmtDate(p.date))}</option>`).join('')}</select>`;
+  return `<h4>Сравнить фото</h4><div class="chips">${ok.map(p => `<button class="chip ${p === pose ? 'strong' : ''}" data-act="cmppose" data-m="${m.id}" data-pose="${esc(p)}">${esc(p)}</button>`).join('')}</div>
+    <div class="cmp"><div>${pick('a', a)}${thumb(a, a.date)}</div><div>${pick('b', b)}${thumb(b, b.date)}</div></div>`;
+}
+export function viewMeasures(ui = {}) {
+  const ms = (P().measures || []).slice().sort((a, b) => (b.id === 'body') - (a.id === 'body'));
   const cards = ms.map(m => {
-    const st = measureStatus(m);
-    const hist = st.recs.slice().reverse().slice(0, 8).map(r => `<tr><td>${fmtDate(r.date)}</td>${m.fields.map(f => `<td>${esc(r.v?.[f.k] ?? '')}</td>`).join('')}<td><button class="btn xs ghost" data-act="delmeasure" data-id="${r.id}">✕</button></td></tr>`).join('');
-    return `<section class="card">
+    const st = measureStatus(m), recs = measureRecs(m);
+    const d = ui.draft?.type === m.id ? ui.draft : null;
+    return `<section class="card" id="m-${m.id}">
       <div class="row between"><h3>${esc(m.title)}</h3><span class="tag ${st.due ? 'warn' : 'ok'}">${esc(st.text)}</span></div>
       <div class="muted small">${m.every === 'cycle' ? 'раз в цикл' : `раз в ${m.every} дней`}</div>
       <details><summary class="small">Как мерить</summary><p class="small">${md(m.how)}</p>${m.trigger ? `<p class="small"><b>Если:</b> ${md(m.trigger)}</p>` : ''}</details>
-      <form class="mform row gap wrap" data-measure="${m.id}"><input type="date" class="inp sm" name="date" value="${todayStr()}">
-        ${m.fields.map(f => `<input class="inp ${f.text ? 'grow' : 'sm'}" name="${f.k}" placeholder="${esc(f.label)}" ${f.text ? '' : 'inputmode="decimal"'}>`).join('')}
-        <button class="btn primary sm">Записать</button></form>
-      ${hist ? `<table class="tbl mt"><tr class="muted"><td>дата</td>${m.fields.map(f => `<td>${esc(f.label)}</td>`).join('')}<td></td></tr>${hist}</table>` : ''}
+      ${d ? measureForm(m, recs, d) : `<button class="btn ${m.id === 'body' ? 'primary' : ''} sm mt" data-act="mnew" data-type="${m.id}">+ Новый замер</button>`}
+      ${recs.length ? `<div class="mt">${measureTable(m, recs)}</div>${measureChart(m, recs, ui.chart?.[m.id])}${photoCompare(m, recs, ui.cmp?.[m.id])}` : ''}
     </section>`;
   }).join('');
-  return `<div class="page"><h1>Замеры</h1>${cards}</div>`;
+  return `<div class="page"><h1>Замеры</h1>${cards}
+    <button class="btn ghost" data-act="mcsv">Скачать замеры таблицей (CSV)</button></div>`;
 }
 
 // ---------- ЕСЛИ ЧТО-ТО НЕ ТАК ----------
@@ -608,10 +672,10 @@ export function viewSettings() {
     <section class="card"><h3>Данные</h3>
       <div class="row gap wrap"><button class="btn ghost" data-act="export">Выгрузить всё в файл</button>
       <label class="btn ghost">Загрузить из файла<input type="file" accept=".json,application/json" id="importfile" hidden></label></div>
-      <p class="small muted">Загрузка принимает либо полную выгрузку, либо файл программы (program.json).</p>
+      <p class="small muted">Фото к замерам в эту выгрузку не входят: они лежат в закрытом репозитории, папка photos. Загрузка принимает либо полную выгрузку, либо файл программы (program.json).</p>
       <button class="btn ghost danger sm mt" data-act="reset">Стереть данные на этом устройстве</button>
     </section>
-    <p class="muted small center">Версия приложения: 5 · 26 дек</p>
+    <p class="muted small center">Версия приложения: 6 · 26 дек</p>
   </div>`;
 }
 

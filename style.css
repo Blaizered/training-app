@@ -319,3 +319,28 @@ button.ex-row { width: 100%; background: none; border: 0; border-top: 1px solid 
 .swaplist { max-height: 46vh; overflow: auto; }
 .pick .ex-w { max-width: 130px; }
 @media (max-width: 520px) { .set select.s-rpe { padding: 8px 2px; font-size: 13px; } }
+
+/* замеры */
+.mgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; margin-top: 10px; }
+.mblock { display: block; }
+.mscroll { overflow-x: auto; }
+.mtable th { font-weight: 500; font-size: 13px; text-align: left; padding: 6px; vertical-align: top; }
+.mtable tr:first-child th { white-space: nowrap; font-weight: 700; }
+.mtable tr:not(:first-child) th { border-top: 1px solid var(--line); color: var(--muted); }
+.mtable th:first-child { position: sticky; left: 0; background: var(--card); min-width: 118px; }
+.mtable td { min-width: 92px; white-space: nowrap; }
+.mtable td small { margin-left: 6px; color: var(--muted); }
+.mact { display: flex; gap: 4px; margin-top: 4px; }
+.phs { display: flex; flex-wrap: wrap; gap: 8px; }
+.ph { position: relative; width: 104px; height: 138px; padding: 0; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; background: var(--card2); color: var(--muted); font: 13px var(--font); cursor: pointer; display: grid; place-items: center; }
+.ph img { width: 100%; height: 100%; object-fit: cover; font-size: 11px; }
+.ph span { position: absolute; left: 0; right: 0; bottom: 0; padding: 2px 4px; font-size: 11px; background: rgba(0, 0, 0, .55); color: #fff; text-align: center; }
+.ph-add { border-style: dashed; font-size: 30px; }
+.ph-wrap { position: relative; }
+.ph-x { position: absolute; top: 4px; right: 4px; width: 26px; height: 26px; border-radius: 50%; border: 0; background: rgba(0, 0, 0, .65); color: #fff; cursor: pointer; }
+.phs.sm .ph { width: 62px; height: 82px; } .phs.sm .ph span { font-size: 9px; }
+.ph-full { width: 100%; max-height: 74vh; object-fit: contain; display: block; }
+.cmp { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; max-width: 620px; margin-top: 8px; }
+.cmp .ph { width: 100%; height: auto; aspect-ratio: 3 / 4; margin-top: 6px; } .cmp .ph img { object-fit: contain; }
+button.chip { border: 0; color: var(--text); font-family: var(--font); cursor: pointer; } button.chip.strong { color: var(--accent); }
+.chart text, .chart circle { stroke: none; }

@@ -9,10 +9,13 @@ const emptyState = () => ({ loads: {}, issues: {}, settings: {}, links: {}, cust
 export const store = {
   db: { program: null, state: emptyState(), sessions: {}, measures: {} },
   cfg: { owner: 'Blaizered', repo: 'training-data', branch: 'main', token: '', sound: true, vibrate: true, autoRestVideo: false },
-  meta: { shas: {}, dirty: [], lastSync: null, lastError: null },
+  meta: { shas: {}, dirty: [], photos: { up: [], del: [] }, lastSync: null, lastError: null },
   listeners: new Set(),
   syncing: false,
 };
+
+export const hooks = { photos: null }; // отправка фото (photos.js)
+const photosWaiting = () => store.meta.photos.up.length + store.meta.photos.del.length;
 
 function readJSON(k, fallback) {
   try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : fallback; } catch { return fallback; }
@@ -92,6 +95,13 @@ export function putMeasure(m) {
   store.db.measures[m.id] = m;
   markDirty('measures.json');
 }
+export function queuePhotos(up, del) {
+  const q = store.meta.photos;
+  const unsent = del.filter(p => q.up.includes(p)); // ещё не ушло — удалять на GitHub нечего
+  q.up = [...q.up.filter(p => !del.includes(p)), ...up];
+  q.del = [...q.del, ...del.filter(p => !unsent.includes(p))];
+  persist(); scheduleSync();
+}
 export function setProgram(p, push = false) {
   store.db.program = p;
   if (push) markDirty('program.json'); else persist();
@@ -106,6 +116,7 @@ export function replaceAll(db) {
 }
 export function resetLocal() {
   localStorage.removeItem(K_DB); localStorage.removeItem(K_META);
+  try { indexedDB.deleteDatabase('tr-photos'); } catch { /* нет фото */ }
   location.reload();
 }
 
@@ -147,7 +158,7 @@ function absorb(path, data) {
 }
 
 // ---------- GitHub ----------
-async function gh(path, opts = {}) {
+export async function gh(path, opts = {}) {
   const { owner, repo, token } = store.cfg;
   const res = await fetch(`https://api.github.com/repos/${owner}/${repo}/contents/${path}`, {
     cache: 'no-store',
@@ -181,7 +192,7 @@ async function putFile(path, data) {
   store.meta.shas[path] = j.content.sha;
   return { ok: true };
 }
-function errText(code) {
+export function errText(code) {
   if (code === 401) return 'ключ доступа не подходит или истёк';
   if (code === 403) return 'у ключа нет прав на этот репозиторий (или превышен лимит запросов)';
   if (code === 404) return 'репозиторий не найден — проверь имя и права ключа';
@@ -202,6 +213,7 @@ export async function sync() {
       if (f && !f.dir) { store.meta.shas[p] = f.sha; absorb(p, f.data); }
     }
     // 2. отдать изменённое
+    if (photosWaiting()) await hooks.photos?.();
     const dirty = [...store.meta.dirty];
     for (const p of dirty) {
       let r = await putFile(p, buildFile(p));
@@ -215,7 +227,7 @@ export async function sync() {
     store.meta.lastSync = now();
     store.meta.lastError = null;
   } catch (e) {
-    store.meta.lastError = e.message || String(e);
+    store.meta.lastError = e instanceof TypeError ? 'нет связи с GitHub — записи сохранены на устройстве' : e.message || String(e);
   } finally {
     store.syncing = false;
     persist();
@@ -226,12 +238,12 @@ export async function sync() {
 const scheduleSync = debounce(() => sync(), 2500);
 export function startAutoSync() {
   window.addEventListener('online', () => sync());
-  setInterval(() => { if (store.meta.dirty.length) sync(); }, 60000);
+  setInterval(() => { if (store.meta.dirty.length || photosWaiting()) sync(); }, 60000);
 }
 export function syncStatus() {
   if (!hasRemote()) return { cls: 'local', text: 'только на устройстве' };
   if (store.syncing) return { cls: 'busy', text: 'синхронизация…' };
   if (store.meta.lastError) return { cls: 'err', text: store.meta.lastError };
-  if (store.meta.dirty.length) return { cls: 'busy', text: 'есть неотправленные записи' };
+  if (store.meta.dirty.length || photosWaiting()) return { cls: 'busy', text: 'есть неотправленные записи' };
   return { cls: 'ok', text: 'сохранено в GitHub' };
 }
