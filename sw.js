@@ -1,5 +1,5 @@
 // Кэш приложения: открывается без сети. Данные (GitHub) сюда не попадают.
-const VERSION = 'v4-2026-12-26';
+const VERSION = 'v5-2026-12-26';
 const FILES = ['./', 'index.html', 'style.css', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png',
   'js/app.js', 'js/store.js', 'js/rules.js', 'js/views.js', 'js/timer.js', 'js/util.js'];
 

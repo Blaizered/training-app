@@ -1,7 +1,7 @@
 // Точка входа: маршруты, обработка нажатий, жизненный цикл тренировки
-import { store, load, saveCfg, onChange, sync, startAutoSync, hasRemote, putSession, deleteSession, setLoad, setIssue, setSettings, setLink, putMeasure, setProgram, replaceAll, resetLocal } from './store.js';
+import { store, load, saveCfg, onChange, sync, startAutoSync, hasRemote, putSession, deleteSession, setLoad, setIssue, setSettings, setLink, putMeasure, setProgram, replaceAll, resetLocal, moveSession, addCustom } from './store.js';
 import { $, $$, esc, todayStr, addDays, num, fmtNum, normW, uid, debounce, toast, unlockAudio, beep, fmtDur } from './util.js';
-import { P, dayInfo, dayBlocks, itemSets, evaluate, loadDisplay, loadValue, prefillWeight, stepValue, loadTitle, parseGear, gearStr, isManual, entriesFor, sessionsSorted } from './rules.js';
+import { P, sessionBlocks, queue, stepSlot, sameSlot, advance, isIntro, itemSets, evaluate, loadDisplay, loadValue, prefillWeight, stepValue, loadTitle, parseGear, gearStr, isManual, entriesFor, sessionsSorted } from './rules.js';
 import * as V from './views.js';
 import { startRest, stopRest, openBlockTimer, keepAwake } from './timer.js';
 
@@ -14,6 +14,7 @@ const NAV = [
   ['today', 'Сегодня', 'M3 10l9-7 9 7v10a1 1 0 0 1-1 1h-5v-6h-6v6H4a1 1 0 0 1-1-1z'],
   ['program', 'Программа', 'M4 4h16v4H4zM4 10h16v4H4zM4 16h10v4H4z'],
   ['exercises', 'Упражнения', 'M6 8h2v8H6zM16 8h2v8h-2zM8 11h8v2H8zM3 10h2v4H3zM19 10h2v4h-2z'],
+  ['stretch', 'Растяжка', 'M12 4a2 2 0 1 0 0 .01M4 20h16M7 20l5-6 5 6M12 14V8M6 10l6-2 6 2', 'desk'],
   ['log', 'Журнал', 'M5 3h11l3 3v15H5zM8 9h8M8 13h8M8 17h5'],
   ['measures', 'Замеры', 'M3 17l5-5 4 4 8-8M15 8h5v5', 'desk'],
   ['issues', 'Если болит', 'M12 3l10 18H2zM12 10v5M12 18v.5', 'desk'],
@@ -46,7 +47,7 @@ function parseHash() {
 function render() {
   route = parseHash();
   paintSync();
-  $$('[data-nav]').forEach(a => a.classList.toggle('on', a.dataset.nav === route.name || (route.name === 'workout' && a.dataset.nav === 'today') || (route.name === 'exercise' && a.dataset.nav === 'exercises') || (['measures', 'issues', 'ref', 'settings'].includes(route.name) && a.dataset.nav === 'more' && innerWidth < 900)));
+  $$('[data-nav]').forEach(a => a.classList.toggle('on', a.dataset.nav === route.name || (route.name === 'workout' && a.dataset.nav === (/STRETCH/.test(route.args[0]) && innerWidth >= 900 ? 'stretch' : 'today')) || (route.name === 'exercise' && a.dataset.nav === 'exercises') || (['measures', 'issues', 'ref', 'settings'].includes(route.name) && a.dataset.nav === 'more' && innerWidth < 900)));
   if (!P()) { main().innerHTML = V.viewSetup(); return; }
   const a = route.args;
   let html;
@@ -61,7 +62,8 @@ function render() {
     case 'ref': html = V.viewRef(); break;
     case 'settings': html = V.viewSettings(); break;
     case 'more': html = V.viewMore(); break;
-    default: html = V.viewToday(a[0] || todayStr());
+    case 'stretch': location.replace(`#/workout/${todayStr()}_STRETCH`); return;
+    default: html = V.viewToday();
   }
   main().innerHTML = html;
   if (route.name === 'workout') { const s = getSession(a[0]); if (s.startedAt && !s.completed) keepAwake(true); }
@@ -99,9 +101,10 @@ function getSession(id) {
   const saved = store.db.sessions[id];
   if (saved && !saved.deleted) return saved;
   if (draft?.id === id) return draft;
-  const [date, dayId] = id.split('_');
-  const info = dayInfo(date);
-  draft = { id, date, dayId, intro: info.intro, sleepShort: false, entries: {}, checks: {}, completed: false, cycle: P().cycle };
+  const [date, dayId, wk] = id.split('_');
+  const free = !!P().days[dayId]?.free;
+  const week = wk ? Number(wk) : free ? queue().week : 0;
+  draft = { id, date, dayId, week, layout: todayStr(), intro: !free && isIntro(week), swaps: {}, sleepShort: false, entries: {}, checks: {}, completed: false, cycle: P().cycle };
   return draft;
 }
 function curSession() { return route.name === 'workout' ? getSession(route.args[0]) : null; }
@@ -112,13 +115,13 @@ function commit(s, now = false) {
   store.db.sessions[s.id] = s;
   if (now) putSession(s); else saveSession(s);
 }
-function blockOf(s, bIdx) { return dayBlocks(s.dayId, s.date)[bIdx]; }
+function blockOf(s, bIdx) { return sessionBlocks(s)[bIdx]; }
 function ensureEntry(s, k) {
   const m = /^b(\d+)i(\d+)$/.exec(k);
   const b = blockOf(s, +m[1]), it = b.items[+m[2]];
   if (!s.entries[k]) {
     const n = itemSets(b, it);
-    const e = { ex: it.ex, load: it.load || null, planned: n, noGate: !!it.noGate, sets: Array.from({ length: n }, () => ({})) };
+    const e = { ex: it.ex, load: it.load || null, planned: n, noGate: !!it.noGate, ...(it.swappedFrom ? { swappedFrom: it.swappedFrom } : {}), sets: Array.from({ length: n }, () => ({})) };
     const L = it.load ? P().loads[it.load] : null;
     if (L?.kind === 'gear' && L.mods) e.mod = loadValue(it.load)?.mod || 0; // стадия темпа на момент записи
     s.entries[k] = e;
@@ -152,12 +155,13 @@ function toggleDone(btn) {
   const rEl = row.querySelector('[data-f="r"]'); if (!rEl.value) rEl.value = r;
   if (wEl && wEl.tagName === 'INPUT' && !wEl.value) wEl.value = w;
   wEl?.classList.remove('auto');
+  row.querySelector('[data-f="rpe"]')?.classList.remove('auto');
   row.classList.add('done');
   commit(s);
   refreshMarks();
   // отдых
   const day = P().days[s.dayId];
-  if (b.rest && (!day.video || store.cfg.autoRestVideo)) {
+  if (b.rest && (b.own || !day.video || store.cfg.autoRestVideo)) {
     if (b.kind === 'sets') startRest(b.rest);
     else {
       const roundDone = b.items.every((x, i) => {
@@ -168,21 +172,36 @@ function toggleDone(btn) {
       if (roundDone) startRest(b.rest, `Отдых · раунд ${si + 1} готов`);
     }
   }
-  propagateWeight(k, si, w);
+  propagate(k, si, { w, r, rpe });
 }
-// вес из сделанного подхода становится подсказкой для следующих подходов этого упражнения
-function propagateWeight(k, si, w) {
-  if (!w) return;
+// сделанный подход — образец для следующих: вес, повторы и RPE встают серым, ✓ их записывает
+function propagate(k, si, { w, r, rpe }) {
   $$(`.set[data-k="${k}"]`).filter(r2 => +r2.dataset.s > si && !r2.classList.contains('done')).forEach(r2 => {
     const el = r2.querySelector('[data-f="w"]');
-    if (!el) return;
-    if (el.tagName === 'INPUT') { if (!el.value) { el.placeholder = w; delete el.dataset.hint; } }
-    else if (el.classList.contains('auto')) {
-      if (![...el.options].some(o => o.value === w)) el.add(new Option(w, w), 0);
-      el.value = w;
+    if (el && w) {
+      if (el.tagName === 'INPUT') { if (!el.value) { el.placeholder = w; delete el.dataset.hint; } }
+      else if (el.classList.contains('auto')) {
+        if (![...el.options].some(o => o.value === w)) el.add(new Option(w, w), 0);
+        el.value = w;
+      }
     }
+    const rEl = r2.querySelector('[data-f="r"]');
+    if (!rEl.value) rEl.placeholder = r;
+    const p = r2.querySelector('[data-f="rpe"]');
+    if (rpe && (p.classList.contains('empty') || p.classList.contains('auto'))) { p.value = rpe; p.classList.remove('empty'); p.classList.add('auto'); }
   });
 }
+// замена упражнения на одну тренировку
+function doSwap(k, to) {
+  const s = curSession();
+  const has = s.entries[k]?.sets?.some(x => x.done);
+  if (has && !confirm('В этом упражнении уже есть отмеченные подходы — они сотрутся. Заменить?')) return;
+  delete s.entries[k];
+  s.swaps = { ...(s.swaps || {}) };
+  if (to) s.swaps[k] = to; else delete s.swaps[k];
+  commit(s, true); closeModal(); rerenderKeepScroll();
+}
+
 // подсветка следующего подхода и счётчик
 function refreshMarks() {
   const s = curSession();
@@ -243,14 +262,18 @@ function finishWorkout() {
     }
   }
   commit(s, true);
+  const slot = { week: s.week, dayId: s.dayId };
+  if (sameSlot(slot, queue())) setSettings({ queue: advance(slot) });
   stopRest(); keepAwake(false);
-  const keys = [...new Set(Object.values(s.entries).map(e => e.load).filter(Boolean))];
+  const keys = [...new Set(Object.values(s.entries).filter(e => !e.noGate).map(e => e.load).filter(Boolean))];
   const dec = s.intro || s.sleepShort ? [] : keys.map(k => ({ k, ev: evaluate(k) })).filter(x => x.ev.status === 'up' || x.ev.status === 'down');
   const sets = Object.values(s.entries).reduce((a, e) => a + e.sets.filter(x => x.done).length, 0);
-  showModal(`<h2>Тренировка завершена</h2>
-    <p>${sets} подходов · ${fmtDur(new Date(s.endedAt) - new Date(s.startedAt))}${s.intro ? ' · вводная, в счёт прибавки не идёт' : ''}${s.sleepShort ? ' · спал меньше 6 ч, в счёт прибавки не идёт' : ''}</p>
+  const free = P().days[s.dayId]?.free;
+  showModal(`<h2>${free ? 'Растяжка сделана' : 'Тренировка завершена'}</h2>
+    <p>${free ? '' : `${sets} подходов · `}${fmtDur(new Date(s.endedAt) - new Date(s.startedAt))}${s.intro ? ' · вводная, в счёт прибавки не идёт' : ''}${s.sleepShort ? ' · спал меньше 6 ч, в счёт прибавки не идёт' : ''}</p>
     ${adopted.length ? `<p class="small"><b>Записаны текущие веса:</b><br>${adopted.map(esc).join('<br>')}</p>` : ''}
-    ${dec.length ? `<h3>Правила сработали</h3><div id="modal-dec"></div>` : '<p class="muted">Правила прибавки сегодня не сработали — веса остаются.</p>'}
+    ${dec.length ? `<h3>Правила сработали</h3><div id="modal-dec"></div>` : free || s.intro || s.sleepShort ? '' : '<p class="muted">Правила прибавки сегодня не сработали — веса остаются.</p>'}
+    ${free ? '' : `<p>Следующая по очереди: <b>${esc(P().days[queue().dayId].title)}</b></p>`}
     <div class="row gap mt"><button class="btn primary grow" data-act="closemodal-home">Готово</button></div>`);
   if (dec.length) $('#modal-dec').innerHTML = dec.map(x => V.decisionBanner(x.k, x.ev, true)).join('');
 }
@@ -295,7 +318,7 @@ function bind() {
       case 'start': commit(s, true); keepAwake(true); rerenderKeepScroll(); break;
       case 'finish': {
         const all = Object.values(s.entries), done = all.reduce((n, e) => n + e.sets.filter(x => x.done).length, 0);
-        const planned = dayBlocks(s.dayId, s.date).filter(b => b.items && b.kind !== 'check').reduce((n, b) => n + b.items.reduce((m, it) => m + itemSets(b, it), 0), 0);
+        const planned = sessionBlocks(s).filter(b => b.items && b.kind !== 'check').reduce((n, b) => n + b.items.reduce((m, it) => m + itemSets(b, it), 0), 0);
         if (done < planned && !confirm(`Отмечено ${done} из ${planned} подходов. Завершить тренировку?`)) break;
         finishWorkout(); break;
       }
@@ -316,11 +339,39 @@ function bind() {
       }
       case 'blocktimer': {
         const b = blockOf(s, +a.dataset.b);
-        const names = b.items.map(it => `${P().exercises[it.ex].name}${it.side ? ' · ' + it.side : ''} — ${it.reps}${it.load && P().loads[it.load].kind !== 'bw' ? ' · ' + loadDisplay(it.load, s.intro) : ''}`);
+        const names = b.items.map(it => { const wt = it.load && P().loads[it.load].kind !== 'bw' ? loadDisplay(it.load, s.intro) : ''; return `${P().exercises[it.ex].name}${it.side ? ' · ' + it.side : ''} — ${it.reps || it.dose}${wt ? ' · ' + wt : ''}`; });
+        if (b.kind === 'check') {
+          openBlockTimer(b, b.items.map(it => P().exercises[it.ex].name), b.title, () => {
+            b.items.forEach((_, i) => { s.checks[`b${b.idx}i${i}`] = true; });
+            commit(s); rerenderKeepScroll();
+          });
+          commit(s);
+          break;
+        }
         openBlockTimer(b, names, b.title);
         break;
       }
       case 'accept': acceptDecision(a.dataset.key, a); break;
+      case 'closemodal': closeModal(); break;
+      case 'qskip': {
+        const q = queue();
+        if (confirm(`Пропустить «${P().days[q.dayId].title}»? Вернуть можно кнопкой «Вернуть предыдущую».`)) { setSettings({ queue: stepSlot(q, 1) }); rerenderKeepScroll(); }
+        break;
+      }
+      case 'qback': { const pr = stepSlot(queue(), -1); if (pr) { setSettings({ queue: pr }); rerenderKeepScroll(); } break; }
+      case 'qset': setSettings({ queue: { week: s.week, dayId: s.dayId } }); toast('Очередь продолжится отсюда'); rerenderKeepScroll(); break;
+      case 'swap': showModal(V.swapHtml(s, a.dataset.k)); break;
+      case 'pickswap': doSwap(a.dataset.k, { ex: P().loads[a.dataset.key].ex, load: a.dataset.key }); break;
+      case 'unswap': doSwap(a.dataset.k, null); break;
+      case 'ownswap': {
+        const name = $('#swapown').value.trim();
+        if (!name) { $('#swapown').focus(); break; }
+        const same = Object.keys(P().loads).find(k2 => P().exercises[P().loads[k2].ex]?.name.toLowerCase() === name.toLowerCase());
+        const id = same || 'c_' + uid();
+        if (!same) addCustom(id, name);
+        doSwap(a.dataset.k, { ex: P().loads[id].ex, load: id });
+        break;
+      }
       case 'closemodal-home': closeModal(); location.hash = '#/today'; break;
       case 'signal': {
         const id = a.dataset.id, st = store.db.state.issues[id] || { signals: [] };
@@ -332,7 +383,6 @@ function bind() {
       case 'stepback': { const st = store.db.state.issues[a.dataset.id]; setIssue(a.dataset.id, { step: Math.max(0, st.step - 1), since: todayStr() }); rerenderKeepScroll(); break; }
       case 'stepclear': if (confirm('Вернуть все шаги?')) { setIssue(a.dataset.id, { step: 0, since: null }); rerenderKeepScroll(); } break;
       case 'delmeasure': { const m = store.db.measures[a.dataset.id]; if (m && confirm('Удалить замер?')) { putMeasure({ ...m, deleted: true }); rerenderKeepScroll(); } break; }
-      case 'pastopen': location.hash = `#/workout/${$('#pastdate').value}_${$('#pastday').value}`; break;
       case 'testsound': unlockAudio(); beep(988, 180); beep(1318, 300, 0.25); navigator.vibrate?.(200); break;
       case 'export': exportAll(); break;
       case 'reset': if (confirm('Стереть все данные на этом устройстве? То, что уже в GitHub, останется.')) resetLocal(); break;
@@ -343,9 +393,9 @@ function bind() {
     const t = e.target;
     if (t.matches('.set [data-f]')) onSetInput(t);
     else if (t.matches('[data-snote]')) { const s = curSession(); s.note = t.value; commit(s); }
-    else if (t.id === 'exsearch') {
+    else if (t.id === 'exsearch' || t.id === 'swapsearch') {
       const q = t.value.toLowerCase();
-      $$('#exlist .ex-row').forEach(r => { r.hidden = !r.textContent.toLowerCase().includes(q); });
+      $$(t.id === 'exsearch' ? '#exlist .ex-row' : '#swaplist .ex-row').forEach(r => { r.hidden = !r.textContent.toLowerCase().includes(q); });
     }
   });
 
@@ -353,6 +403,12 @@ function bind() {
     const t = e.target;
     if (t.matches('[data-check]')) { const s = curSession(); s.checks[t.dataset.check] = t.checked; t.closest('.check').classList.toggle('on', t.checked); commit(s); }
     else if (t.matches('[data-sflag]')) { const s = curSession(); s[t.dataset.sflag] = t.checked; commit(s, true); rerenderKeepScroll(); }
+    else if (t.matches('[data-sdate]')) {
+      const s = curSession();
+      if (!t.value) { t.value = s.date; return; }
+      if (store.db.sessions[s.id]) moveSession(s, t.value); else s.date = t.value;
+      toast('Дата записана'); rerenderKeepScroll();
+    }
     else if (t.matches('[data-setload]')) { setLoad(t.dataset.setload, t.value, 'вручную'); toast('Вес изменён'); rerenderKeepScroll(); }
     else if (t.matches('[data-setnum]')) { const v = num(t.value); if (v !== null && v >= 1 && v <= 60) { setLoad(t.dataset.setnum, v, 'вручную'); toast('Вес изменён'); rerenderKeepScroll(); } else toast('Вес — число от 1 до 60 кг'); }
     else if (t.matches('[data-setgear]')) {
@@ -417,16 +473,16 @@ function exportAll() {
   setTimeout(() => URL.revokeObjectURL(a.href), 2000);
 }
 function exportCsv() {
-  const head = ['дата', 'день', 'тренировка', 'блок', 'упражнение', 'подход', 'вес', 'повторы', 'RPE', 'вводная', 'спал <6 ч', 'заметка'];
+  const head = ['дата', 'неделя плана', 'день', 'тренировка', 'блок', 'упражнение', 'подход', 'вес', 'повторы', 'RPE', 'вводная', 'спал <6 ч', 'вместо', 'заметка'];
   const rows = [head];
   for (const s of sessionsSorted()) {
-    const blocks = dayBlocks(s.dayId, s.date);
+    const blocks = sessionBlocks(s);
     Object.entries(s.entries || {}).sort(([a], [b]) => a.localeCompare(b, 'en', { numeric: true })).forEach(([k, e]) => {
       const m = /^b(\d+)i(\d+)$/.exec(k);
       const blk = blocks[+m[1]];
       e.sets.forEach((x, i) => {
         if (!x.done) return;
-        rows.push([s.date, s.dayId, P().days[s.dayId]?.title || '', blk?.title || '', P().exercises[e.ex]?.name || e.ex, i + 1, x.w || '', x.r || '', String(x.rpe || '').replace('.', ','), s.intro ? 'да' : '', s.sleepShort ? 'да' : '', i === 0 && k === Object.keys(s.entries)[0] ? (s.note || '') : '']);
+        rows.push([s.date, s.week || '', s.dayId, P().days[s.dayId]?.title || '', blk?.title || '', P().exercises[e.ex]?.name || e.ex, i + 1, x.w || '', x.r || '', String(x.rpe || '').replace('.', ','), s.intro ? 'да' : '', s.sleepShort ? 'да' : '', e.swappedFrom ? P().exercises[e.swappedFrom]?.name || '' : '', i === 0 && k === Object.keys(s.entries)[0] ? (s.note || '') : '']);
       });
     });
   }

@@ -59,7 +59,8 @@ export function fmtNum(n) {
 }
 // Нормализация записи веса для сравнения: «24 кг», «24», «24кг» — одно и то же
 export function normW(s) {
-  return String(s ?? '').toLowerCase().replace(/кг/g, '').replace(/\s+/g, '').replace(/,/g, '.').replace(/·/g, '');
+  return String(s ?? '').toLowerCase().replace(/кг/g, '').replace(/\s+/g, '').replace(/,/g, '.').replace(/·/g, '')
+    .replace(/(\d+)\+(\d+)/, (_, a, b) => [a, b].map(Number).sort((x, y) => x - y).join('+')); // 28+24 и 24+28 — одно и то же
 }
 export function uid() {
   return Date.now().toString(36) + Math.random().toString(36).slice(2, 7);

@@ -4,7 +4,7 @@ import { b64encode, b64decode, debounce, todayStr } from './util.js';
 
 const K_DB = 'tr.db', K_CFG = 'tr.cfg', K_META = 'tr.meta';
 
-const emptyState = () => ({ loads: {}, issues: {}, settings: {}, links: {} });
+const emptyState = () => ({ loads: {}, issues: {}, settings: {}, links: {}, custom: {} });
 
 export const store = {
   db: { program: null, state: emptyState(), sessions: {}, measures: {} },
@@ -54,6 +54,18 @@ export function deleteSession(id) {
   const s = store.db.sessions[id];
   if (!s) return;
   putSession({ id: s.id, date: s.date, dayId: s.dayId, deleted: true });
+}
+// перенос записи на другую дату: место в очереди не меняется, файл месяца может смениться
+export function moveSession(s, date) {
+  const old = sessionPath(s);
+  s.date = date;
+  putSession(s);
+  if (sessionPath(s) !== old) markDirty(old);
+}
+// своё упражнение (для замен)
+export function addCustom(id, name) {
+  store.db.state.custom = { ...store.db.state.custom, [id]: { name, updatedAt: now() } };
+  markDirty('state.json');
 }
 export function setLoad(key, value, reason) {
   const st = store.db.state.loads[key] || { history: [] };
@@ -112,7 +124,7 @@ function mergeState(l, r) {
     const sig = new Set([...(l.issues[k]?.signals || []), ...(r.issues[k]?.signals || [])]);
     issues[k] = { ...issues[k], signals: [...sig].sort() };
   }
-  return { loads: mergeMap(l.loads, r.loads), issues, settings: newer(l.settings, r.settings) || {}, links: mergeMap(l.links, r.links) };
+  return { loads: mergeMap(l.loads, r.loads), issues, settings: newer(l.settings, r.settings) || {}, links: mergeMap(l.links, r.links), custom: mergeMap(l.custom, r.custom) };
 }
 
 function buildFile(path) {

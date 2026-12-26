@@ -2,7 +2,7 @@
 import { store, hasRemote, syncStatus } from './store.js';
 import { esc, md, fmtDate, todayStr, addDays, weekdayFull, fmtDur, fmtNum, num, daysBetween, normW } from './util.js';
 import {
-  P, settings, dayInfo, dayBlocks, itemSets, usage, dayShort, loadTitle, loadDisplay, loadValue, prefillWeight,
+  P, settings, dayBlocks, sessionBlocks, queue, stepSlot, sameSlot, slotBefore, slotSession, slotHref, weekDays, weekType, isIntro, sessionWeek, entryDetail, loadOptions, itemSets, usage, dayShort, loadTitle, loadDisplay, loadValue, prefillWeight,
   evaluate, pendingDecisions, entriesFor, entrySummary, activeIssueSteps, measureStatus, sessionsSorted,
   fmtLoadVal, gearOptions, gearStr, parseGear, isManual, goalText, entryStats,
 } from './rules.js';
@@ -59,35 +59,42 @@ function techShort(ex) {
 }
 
 // ---------- СЕГОДНЯ ----------
-export function viewToday(date) {
+const DAY_USUAL = { 1: 'понедельник', 2: 'вторник', 3: 'среда', 4: 'четверг', 5: 'пятница' };
+const slotShort = q => `${dayShort(q.dayId)} · ${P().days[q.dayId]?.title || ''}`;
+export function viewToday() {
   const p = P();
-  const info = dayInfo(date);
-  const isToday = date === todayStr();
+  const today = todayStr();
   const { weeks } = settings();
-  let cycle = info.before ? `Цикл ${p.cycle} начнётся ${fmtDate(settings().startDate)}`
-    : `${p.cycle} · неделя ${info.weekNo}${info.weekNo <= weeks ? ` из ${weeks}` : ''} · дни W${info.wtype}${info.intro ? ' · <span class="tag intro">вводная</span>' : ''}`;
-  if (info.after) cycle += ' · <span class="tag warn">цикл закончен — разгрузка и новый цикл</span>';
+  const q = queue();
+  const day = p.days[q.dayId];
+  const s = slotSession(q);
+  const state = s ? (s.completed ? 'done' : 'live') : 'new';
+  const intro = isIntro(q.week);
+  let cycle = `${p.cycle} · неделя ${q.week}${q.week <= weeks ? ` из ${weeks}` : ''} · дни W${weekType(q.week)}${intro ? ' · <span class="tag intro">вводная</span>' : ''}`;
+  if (q.week > weeks) cycle += ' · <span class="tag warn">цикл закончен — разгрузка и новый цикл</span>';
 
-  let main = '';
-  if (info.kind === 'train') {
-    const day = p.days[info.dayId];
-    const sid = `${date}_${info.dayId}`;
-    const s = store.db.sessions[sid];
-    const live = s && !s.deleted;
-    const state = live ? (s.completed ? 'done' : 'live') : 'new';
-    const blocks = dayBlocks(info.dayId).filter(b => b.kind !== 'note');
-    main = `<div class="card hero">
-      <div class="hero-top"><div><div class="eyebrow">${weekdayFull(date)}${day.video ? ' · видео Pat Damiano' : ' · свой день'}</div>
+  const blocks = dayBlocks(q.dayId).filter(b => b.kind !== 'note');
+  const main = `<div class="card hero">
+      <div class="hero-top"><div><div class="eyebrow">Следующая по очереди · обычно ${DAY_USUAL[day.dow] || ''}${day.video ? ' · видео Pat Damiano' : ''}</div>
       <h2>${esc(day.title)}</h2><div class="muted">${esc(day.dur)}</div></div>
       ${state === 'done' ? '<span class="tag ok">✓ сделано</span>' : ''}</div>
-      <ol class="hero-blocks">${blocks.map(b => `<li><span>${esc(b.title)}</span>${b.items ? `<span class="muted"> · ${b.items.map(i => esc(exName(i.ex))).filter((v, i, a) => a.indexOf(v) === i).slice(0, 4).join(', ')}${b.items.length > 4 ? '…' : ''}</span>` : ''}</li>`).join('')}</ol>
-      <a class="btn primary big block" href="#/workout/${sid}">${state === 'new' ? 'Начать тренировку' : state === 'live' ? 'Продолжить тренировку' : 'Открыть запись'}</a>
+      <ol class="hero-blocks">${blocks.map(b => `<li><span>${esc(b.title)}</span>${b.items ? `<span class="muted"> · ${b.items.map(i => esc(exName(i.ex))).filter((x, i, arr) => arr.indexOf(x) === i).slice(0, 4).join(', ')}${b.items.length > 4 ? '…' : ''}</span>` : ''}</li>`).join('')}</ol>
+      <a class="btn primary big block" href="${slotHref(q)}">${state === 'new' ? 'Начать тренировку' : state === 'live' ? 'Продолжить тренировку' : 'Открыть запись'}</a>
+      <div class="row gap wrap mt"><button class="btn ghost sm" data-act="qskip">Пропустить →</button>${stepSlot(q, -1) ? '<button class="btn ghost sm" data-act="qback">← Вернуть предыдущую</button>' : ''}</div>
     </div>`;
-  } else if (info.kind === 'coach') {
-    main = `<div class="card hero"><div class="eyebrow">${weekdayFull(date)}</div><h2>Тренер</h2>
-      <p class="muted">Занятие с тренером: навыки. Без работы до отказа — накануне тяжёлые подтягивания, завтра снова тренировка. При плохом восстановлении — только техника.</p></div>`;
-  } else {
-    main = `<div class="card hero"><div class="eyebrow">${weekdayFull(date)}</div><h2>Отдых</h2><p class="muted">Полный отдых. Подвижность — по желанию, вне программы.</p></div>`;
+
+  // что сегодня уже сделано
+  const doneToday = sessionsSorted().filter(x => x.date === today && x.completed);
+  const doneHtml = doneToday.length ? `<div class="card soft">${doneToday.map(x => `<a class="link" href="#/workout/${x.id}">✓ Сегодня: ${esc(p.days[x.dayId]?.title || x.dayId)}</a>`).join('<br>')}</div>` : '';
+  // дальше по очереди
+  const nextList = [];
+  for (let n = stepSlot(q, 1); nextList.length < 4 && n; n = stepSlot(n, 1)) if (!slotSession(n)?.completed) nextList.push(n);
+  const nextHtml = `<section><h3>Дальше по очереди</h3><div class="card list">${nextList.map(n => `<a class="ex-row" href="${slotHref(n)}"><div class="ex-n">${esc(slotShort(n))}<div class="muted small">неделя ${n.week}${isIntro(n.week) ? ' · вводная' : ''} · ${esc(p.days[n.dayId].dur)}</div></div></a>`).join('')}</div></section>`;
+  // растяжка
+  let stretchHtml = '';
+  if (p.days.STRETCH) {
+    const last = sessionsSorted().filter(x => x.dayId === 'STRETCH' && x.completed).pop();
+    stretchHtml = `<div class="card row between gap wrap"><div><b>Растяжка · 10 мин</b><div class="muted small">отдельно от тренировок · ${last ? `последний раз ${fmtDate(last.date)}` : 'ещё не было'}</div></div><a class="btn" href="#/workout/${today}_STRETCH">Открыть</a></div>`;
   }
 
   // решения по весам
@@ -97,19 +104,14 @@ export function viewToday(date) {
   const act = activeIssueSteps();
   const actHtml = act.length ? `<section><h3>Действуют откаты</h3>${act.map(a => `<a class="card row-link warnline" href="#/issues"><b>${esc(a.iss.title)}</b> — шаги 1–${a.step}: ${a.iss.steps.slice(0, a.step).map(esc).join(' ')}${a.since ? `<div class="muted small">шаг ${a.step} с ${fmtDate(a.since)}, наблюдение до ${fmtDate(addDays(a.since, 7))}</div>` : ''}</a>`).join('')}</section>` : '';
   // замеры
-  const due = (p.measures || []).map(m => ({ m, st: measureStatus(m) })).filter(x => x.st.due && (x.m.every !== 'cycle' || info.weekNo >= weeks));
+  const due = (p.measures || []).map(m => ({ m, st: measureStatus(m) })).filter(x => x.st.due && (x.m.every !== 'cycle' || q.week >= weeks));
   const dueHtml = due.length ? `<section><h3>Пора замерить</h3><div class="chips">${due.map(x => `<a class="chip" href="#/measures">${esc(x.m.title)}</a>`).join('')}</div></section>` : '';
 
   return `<div class="page">
-    <div class="datebar">
-      <a class="btn ghost icon" href="#/today/${addDays(date, -1)}" aria-label="Предыдущий день">‹</a>
-      <div class="datebar-mid"><div class="date-big">${isToday ? 'Сегодня, ' : ''}${fmtDate(date, { wd: true })}</div><div class="muted small">${cycle}</div></div>
-      <a class="btn ghost icon" href="#/today/${addDays(date, 1)}" aria-label="Следующий день">›</a>
-    </div>
-    ${!isToday ? `<div class="center"><a class="link small" href="#/today">← к сегодняшнему дню</a></div>` : ''}
-    ${main}
-    ${info.intro ? `<details class="card soft"><summary><b>Вводная неделя</b> — веса в тренировке уже облегчены</summary>${listMd(p.ref.intro)}</details>` : ''}
-    ${actHtml}${decHtml}${dueHtml}
+    <div class="datebar"><div class="datebar-mid"><div class="date-big">Сегодня, ${fmtDate(today, { wd: true })}</div><div class="muted small">${cycle}</div></div></div>
+    ${doneHtml}${main}${stretchHtml}
+    ${intro ? `<details class="card soft"><summary><b>Вводная неделя</b> — веса в тренировке уже облегчены</summary>${listMd(p.ref.intro)}</details>` : ''}
+    ${actHtml}${decHtml}${nextHtml}${dueHtml}
     <div class="quick"><a class="btn ghost" href="#/issues">⚠ Отметить сигнал (шея, плечо, локоть…)</a></div>
   </div>`;
 }
@@ -118,14 +120,15 @@ function listMd(arr) { return `<ul class="md">${(arr || []).map(x => `<li>${md(x
 // ---------- ТРЕНИРОВКА ----------
 // последняя предыдущая запись этого веса (сначала — в такой же день)
 function prevEntry(session, key) {
-  const list = entriesFor(key).filter(x => x.s.id !== session.id && (x.s.date < session.date || (x.s.date === session.date && x.s.id < session.id)));
+  const at = s => s.date + (s.startedAt || '9');
+  const list = entriesFor(key).filter(x => x.s.id !== session.id && at(x.s) < at(session));
   const same = list.filter(x => x.s.dayId === session.dayId);
   return (same.length ? same : list).pop() || null;
 }
 const RPE_OPTS = ['6', '6.5', '7', '7.5', '8', '8.5', '9', '9.5', '10'];
 export function sessionProgress(session) {
   let planned = 0, done = 0;
-  for (const b of dayBlocks(session.dayId, session.date)) {
+  for (const b of sessionBlocks(session)) {
     if (!b.items || b.kind === 'check' || b.kind === 'note') continue;
     b.items.forEach((it, i) => {
       const n = itemSets(b, it);
@@ -139,31 +142,34 @@ export function viewWorkout(session) {
   const p = P();
   const day = p.days[session.dayId];
   if (!day) return `<div class="page"><p>День не найден.</p></div>`;
-  const blocks = dayBlocks(session.dayId, session.date);
+  const blocks = sessionBlocks(session);
   const intro = session.intro;
+  const slot = session.week && !day.free ? { week: session.week, dayId: session.dayId } : null;
   const elapsed = session.startedAt ? fmtDur((session.endedAt ? new Date(session.endedAt) : new Date()) - new Date(session.startedAt)) : null;
   const pr = sessionProgress(session);
 
   const body = blocks.map(b => renderBlock(session, b, intro)).join('');
   return `<div class="page workout">
     <div class="wk-head card">
-      <div class="wk-title"><div class="eyebrow">${fmtDate(session.date, { wd: true })} · ${dayShort(session.dayId)}${intro ? ' · <span class="tag intro">вводная</span>' : ''}</div><h2>${esc(day.title)}</h2>
+      <div class="wk-title"><div class="eyebrow">${slot ? `неделя ${slot.week} · ${dayShort(session.dayId)}` : dayShort(session.dayId)}${intro ? ' · <span class="tag intro">вводная</span>' : ''}</div><h2>${esc(day.title)}</h2>
       <div class="muted small">${esc(day.dur)}${elapsed ? ` · <span id="elapsed">${elapsed}</span>` : ''}</div></div>
-      <div class="wk-prog"><progress id="wkprog" max="${pr.planned}" value="${pr.done}"></progress><span id="wkprog-t" class="small muted">${pr.done} из ${pr.planned} подходов</span></div>
-      <div class="wk-flags">
+      <label class="wk-date"><span class="lbl">Дата выполнения</span><input type="date" class="inp" data-sdate value="${esc(session.date)}" max="${todayStr()}"></label>
+      ${pr.planned ? `<div class="wk-prog"><progress id="wkprog" max="${pr.planned}" value="${pr.done}"></progress><span id="wkprog-t" class="small muted">${pr.done} из ${pr.planned} подходов</span></div>` : ''}
+      ${day.free ? '' : `<div class="wk-flags">
         <label class="toggle"><input type="checkbox" data-sflag="sleepShort" ${session.sleepShort ? 'checked' : ''}><span>Спал меньше 6 ч</span></label>
         <label class="toggle"><input type="checkbox" data-sflag="intro" ${session.intro ? 'checked' : ''}><span>Вводная неделя</span></label>
-      </div>
+      </div>`}
       ${session.sleepShort ? '<div class="note warnline">Сегодня все тяжёлые подходы на RPE 7. Тренировка не идёт в счёт правил прибавки.</div>' : ''}
       ${intro ? '<div class="note">Вводная: MAX = RPE 7, всё остальное не тяжелее RPE 7. В счёт прибавки не идёт.</div>' : ''}
       ${!session.startedAt ? `<button class="btn primary big block" data-act="start">Начать</button>` : ''}
+      ${slot && !session.completed && !sameSlot(slot, queue()) ? `<div class="note">Это не следующая тренировка по очереди. <button class="btn ghost sm" data-act="qset">Продолжать очередь отсюда</button></div>` : ''}
     </div>
     ${body}
     <div class="card">
       <label class="lbl">Заметка к тренировке</label>
       <textarea class="inp" rows="2" data-snote placeholder="самочувствие, что заметил">${esc(session.note || '')}</textarea>
       <div class="row gap mt">
-        ${session.completed ? `<span class="tag ok">✓ завершена${session.endedAt ? ' ' + new Date(session.endedAt).toLocaleTimeString('ru', { hour: '2-digit', minute: '2-digit' }) : ''}</span><button class="btn ghost" data-act="reopen">Открыть снова</button>` : `<button class="btn primary big grow" data-act="finish">Завершить тренировку</button>`}
+        ${session.completed ? `<span class="tag ok">✓ завершена${session.endedAt ? ' ' + new Date(session.endedAt).toLocaleTimeString('ru', { hour: '2-digit', minute: '2-digit' }) : ''}</span><button class="btn ghost" data-act="reopen">Открыть снова</button>` : `<button class="btn primary big grow" data-act="finish">Завершить ${day.free ? 'растяжку' : 'тренировку'}</button>`}
         <button class="btn ghost danger" data-act="delsession">Удалить запись</button>
       </div>
     </div>
@@ -172,7 +178,7 @@ export function viewWorkout(session) {
 
 function renderBlock(session, b, intro) {
   const head = `<div class="blk-head"><div><h3>${esc(b.title)}</h3>${b.sub ? `<div class="muted small">${esc(b.sub)}</div>` : ''}</div>
-    <div class="blk-tools">${b.rest ? `<span class="tag">отдых ${b.rest} с</span>` : ''}${(b.kind === 'emom' || b.kind === 'interval') ? `<button class="btn sm primary" data-act="blocktimer" data-b="${b.idx}">▶ ${b.kind === 'emom' ? `EMOM ${b.minutes} мин` : 'Интервалы'}</button>` : ''}</div></div>`;
+    <div class="blk-tools">${b.rest ? `<span class="tag">отдых ${b.rest} с</span>` : ''}${(b.kind === 'emom' || b.kind === 'interval' || b.items?.some(x => x.segs)) ? `<button class="btn sm primary" data-act="blocktimer" data-b="${b.idx}">▶ ${b.kind === 'emom' ? `EMOM ${b.minutes} мин` : b.kind === 'interval' ? 'Интервалы' : 'Вести по таймеру'}</button>` : ''}</div></div>`;
   const note = b.note ? `<div class="note">${md(b.note)}</div>` : '';
 
   if (b.kind === 'note') return `<section class="card blk">${head}${note}</section>`;
@@ -215,15 +221,15 @@ function renderBlock(session, b, intro) {
   return `<section class="card blk" data-blk="${b.idx}">${head}${note}${items}</section>`;
 }
 
-function weightControl(it, L, set, s, e, intro, prevE) {
+function weightControl(it, L, set, s, e, intro, prevE, today) {
   if (!L || L.kind === 'bw') return '<span class="s-w s-bw muted">свой вес</span>';
   const typed = set.w ?? '';
   const cur = prefillWeight(it.load, intro);
   if (L.kind === 'gear' || L.kind === 'ladder') {
-    let opts = L.kind === 'gear' ? gearOptions() : [...L.ladder];
+    let opts = L.kind === 'gear' ? gearOptions() : loadOptions(it.load);
     const prevW = prevE?.e.sets?.[s]?.w || prevE?.e.sets?.find(x => x.w)?.w || '';
-    let sel = typed || cur || prevW || (L.kind === 'ladder' ? '' : 'без веса');
-    if (L.kind === 'ladder') sel = L.ladder.find(o => normW(o) === normW(sel)) || sel;
+    let sel = typed || today?.w || cur || prevW || (L.kind === 'ladder' ? '' : 'без веса');
+    if (L.kind === 'ladder') sel = opts.find(o => normW(o) === normW(sel)) || sel;
     if (L.kind === 'gear') {
       const g = parseGear(sel);
       if (g.gear === 'пояс') opts.push(gearStr(g));
@@ -234,8 +240,7 @@ function weightControl(it, L, set, s, e, intro, prevE) {
     return `<select class="inp s-w ${typed ? '' : 'auto'}" data-f="w">${ph}${opts.map(o => `<option ${o === sel ? 'selected' : ''}>${esc(o)}</option>`).join('')}</select>`;
   }
   // число или текст: серым — вес предыдущего подхода, текущий вес или прошлый раз
-  const before = (e?.sets || []).slice(0, s).map(x => x.w).filter(Boolean).pop();
-  const real = before || cur || prevE?.e.sets?.[s]?.w || prevE?.e.sets?.find(x => x.w)?.w || '';
+  const real = today?.w || cur || prevE?.e.sets?.[s]?.w || prevE?.e.sets?.find(x => x.w)?.w || '';
   const ph = real || (L.kind === 'num' ? 'кг' : (L.range || ''));
   return `<input class="inp s-w" data-f="w" value="${esc(typed)}" placeholder="${esc(ph)}" ${real ? '' : 'data-hint="1"'} autocomplete="off" ${L.kind === 'num' ? 'inputmode="decimal"' : ''}>`;
 }
@@ -254,19 +259,23 @@ function renderItem(session, b, it, i, intro, next) {
   for (let s = 0; s < sets; s++) {
     const set = e?.sets?.[s] || {};
     const ps = prevE?.e.sets?.[s];
-    const repPh = it.time ? String(it.time) : (ps?.done && ps.r) ? String(ps.r) : it.max ? 'MAX' : it.r ? String(it.r[0]) : '';
-    const rpeVal = set.rpe !== undefined && set.rpe !== '' && num(set.rpe) !== null ? String(num(set.rpe)) : '';
-    const rpePh = ps?.done && num(ps.rpe) !== null ? fmtNum(num(ps.rpe)) : 'RPE';
+    const td = (e?.sets || []).slice(0, s).filter(x => x.done).pop(); // последний сделанный сегодня подход — образец
+    const fixed = it.r && it.r[0] === it.r[1]; // доза задана точно — показываем её, а не прошлый раз
+    const repPh = td?.r ? String(td.r) : it.time ? String(it.time) : fixed ? String(it.r[0]) : (ps?.done && ps.r) ? String(ps.r) : it.max ? 'MAX' : it.r ? String(it.r[0]) : '';
+    const typedRpe = num(set.rpe) !== null ? String(num(set.rpe)) : '';
+    const autoRpe = !typedRpe && !set.done && num(td?.rpe) !== null ? String(num(td.rpe)) : '';
+    const rpeVal = typedRpe || autoRpe;
+    const rpePh = ps?.done && num(ps.rpe) !== null ? `было ${fmtNum(num(ps.rpe))}` : 'RPE';
     const isNext = next === `${i}:${s}`;
     rows += `<div class="set ${set.done ? 'done' : ''} ${isNext ? 'next' : ''}" data-k="${k}" data-s="${s}">
       <span class="s-n">${s + 1}</span>
-      ${weightControl(it, L, set, s, e, intro, prevE)}
+      ${weightControl(it, L, set, s, e, intro, prevE, td)}
       <input class="inp s-r" data-f="r" inputmode="decimal" value="${esc(set.r ?? '')}" placeholder="${esc(repPh)}" autocomplete="off">
-      <select class="inp s-rpe ${rpeVal ? '' : 'empty'}" data-f="rpe"><option value="">${esc(rpePh)}</option>${RPE_OPTS.map(o => `<option value="${o}" ${o === rpeVal ? 'selected' : ''}>${fmtNum(o)}</option>`).join('')}</select>
+      <select class="inp s-rpe ${rpeVal ? (autoRpe ? 'auto' : '') : 'empty'}" data-f="rpe"><option value="">${esc(rpePh)}</option>${RPE_OPTS.map(o => `<option value="${o}" ${o === rpeVal ? 'selected' : ''}>${fmtNum(o)}</option>`).join('')}</select>
       <button class="s-ok" data-done aria-label="Подход сделан">✓</button>
     </div>`;
   }
-  const prevLine = prevE ? `<div class="prev-line">Прошлый раз · ${fmtDate(prevE.s.date)}${prevE.s.dayId !== session.dayId ? ` (${dayShort(prevE.s.dayId)})` : ''}: <b>${esc(entrySummary(it.load, prevE.e))}</b></div>` : '';
+  const prevLine = prevE ? `<div class="prev-line">Прошлый раз · ${fmtDate(prevE.s.date)}${prevE.s.dayId !== session.dayId ? ` (${dayShort(prevE.s.dayId)})` : ''}: <b>${esc(entryDetail(it.load, prevE.e))}</b></div>` : '';
   let goal = '';
   if (L?.rule && !it.noGate) {
     if (intro) goal = '<div class="goal muted">Вводная неделя — в счёт прибавки не идёт.</div>';
@@ -275,19 +284,39 @@ function renderItem(session, b, it, i, intro, next) {
       const st = ev && ev.status === 'wait' && ev.detail ? ` <span class="muted">· ${esc(ev.detail)}</span>` : '';
       if (gt) goal = `<div class="goal">${esc(gt)}${st}</div>`;
     }
-  } else if (it.noGate) goal = '<div class="goal muted">Прибавка по этому упражнению — только по вторнику.</div>';
+  } else if (it.swappedFrom) goal = `<div class="goal muted">Замена на эту тренировку вместо ${esc(exName(it.swappedFrom))}. В счёт прибавки не идёт.</div>`;
+  else if (it.noGate) goal = '<div class="goal muted">Прибавка по этому упражнению — только по вторнику.</div>';
   return `<div class="item" id="it-${k}">
     <div class="it-head">
       ${it.label ? `<span class="lbl-tag">${esc(it.label)}</span>` : ''}
       <div class="it-name"><a href="#/exercise/${it.ex}${it.load ? `/${it.load}` : ''}">${esc(ex.name)}</a>${it.side ? ` <span class="muted">· ${esc(it.side)}</span>` : ''}
         <div class="it-meta">${loadChip}<span class="chip">${esc(it.reps || '')}</span>${it.perSide ? '<span class="muted small">повторы — на сторону</span>' : ''}</div></div>
-      <div class="it-links">${link ? `<a class="btn sm ghost" href="${esc(link)}" target="_blank" rel="noopener">↗ пример</a>` : ''}<button class="btn sm ghost" data-act="tech" data-k="${k}">техника</button></div>
+      <div class="it-links">${link ? `<a class="btn sm ghost" href="${esc(link)}" target="_blank" rel="noopener">↗ пример</a>` : ''}<button class="btn sm ghost" data-act="tech" data-k="${k}">техника</button><button class="btn sm ghost" data-act="swap" data-k="${k}">заменить</button></div>
     </div>
     <div class="it-tech" hidden>${techHtml(ex)}${L?.rule?.text ? `<div class="rule"><b>Правило прибавки:</b> ${md(L.rule.text)}</div>` : ''}</div>
     ${prevLine}${goal}
     ${decisionBanner(it.load, ev)}
     <div class="sets"><div class="set set-h"><span class="s-n">#</span><span class="s-w">${L && L.kind !== 'bw' ? 'вес' : ''}</span><span class="s-r">${it.time ? 'сек' : 'повт'}</span><span class="s-rpe">RPE</span><span></span></div>${rows}</div>
   </div>`;
+}
+
+// окно замены: всё из базы с весом и последней записью + своё упражнение
+export function swapHtml(session, k) {
+  const p = P(), u = usage();
+  const [, bi, ii] = /^b(\d+)i(\d+)$/.exec(k);
+  const it = sessionBlocks(session)[+bi].items[+ii];
+  const rows = Object.keys(p.loads).filter(key => key !== it.load && (u[key] || p.loads[key].spare || entriesFor(key).length) && p.loads[key].ex)
+    .map(key => ({ key, title: loadTitle(key), last: entriesFor(key).pop() }))
+    .sort((a, b) => a.title.localeCompare(b.title))
+    .map(x => `<button class="ex-row pick" data-act="pickswap" data-k="${k}" data-key="${x.key}"><div class="ex-n">${esc(x.title)}<div class="muted small">${x.last ? `${fmtDate(x.last.s.date)}: ${esc(entryDetail(x.key, x.last.e))}` : 'записей пока нет'}</div></div>
+      <div class="ex-w">${p.loads[x.key].kind === 'bw' || loadValue(x.key) === null ? '' : esc(loadDisplay(x.key))}</div></button>`).join('');
+  return `<h2>Заменить ${esc(exName(it.ex))}</h2><p class="muted small">Только на эту тренировку. История и вес подтянутся из базы.</p>
+    ${it.swappedFrom ? `<button class="btn block" data-act="unswap" data-k="${k}">← Вернуть ${esc(exName(it.swappedFrom))}</button>` : ''}
+    <input class="inp search mt" id="swapsearch" placeholder="поиск по названию">
+    <div class="card list swaplist" id="swaplist">${rows}</div>
+    <label class="lbl">Нет в списке — впиши своё, оно сохранится в базе</label>
+    <div class="row gap"><input class="inp grow" id="swapown" placeholder="название упражнения"><button class="btn primary" data-act="ownswap" data-k="${k}">Добавить</button></div>
+    <button class="btn ghost block" data-act="closemodal">Отмена</button>`;
 }
 
 // ---------- ПРОГРАММА ----------
@@ -310,10 +339,10 @@ export function viewProgram(tab = '1') {
         <table class="tbl">${rows}</table>${b.note && b.kind !== 'check' ? `<div class="muted small">${md(b.note)}</div>` : ''}</div>`;
     }).join('');
     return `<section class="card"><div class="eyebrow">${dow[id]}${d.video ? ' · видео' : ' · свой день'}</div><h3>${esc(d.title)} <span class="muted small">${esc(d.dur)}</span></h3>${blocks}</section>`;
-  }).join('');
+  }).join('') + (p.days.STRETCH ? `<section class="card"><div class="eyebrow">когда удобно</div><h3>Растяжка <span class="muted small">${esc(p.days.STRETCH.dur)}</span></h3><table class="tbl">${dayBlocks('STRETCH').flatMap(b => b.items || []).map(it => `<tr><td><a href="#/exercise/${it.ex}">${esc(exName(it.ex))}</a></td><td class="muted">${esc(it.dose)}</td></tr>`).join('')}</table></section>` : '');
   return `<div class="page">
     <h1>Программа ${esc(p.cycle)} <span class="muted small">${esc(p.version || '')}</span></h1>
-    <div class="tabs"><a class="tab ${tab !== '2' ? 'on' : ''}" href="#/program/1">Неделя 1 · недели 1, 3, 5</a><a class="tab ${tab === '2' ? 'on' : ''}" href="#/program/2">Неделя 2 · недели 2, 4, 6</a></div>
+    <div class="tabs"><a class="tab ${tab !== '2' ? 'on' : ''}" href="#/program/1">W1 · нечётные недели</a><a class="tab ${tab === '2' ? 'on' : ''}" href="#/program/2">W2 · чётные недели</a></div>
     ${days}
     <section class="card"><h3>Как читать</h3>${listMd(p.ref.howto)}</section>
   </div>`;
@@ -335,12 +364,14 @@ export function viewExercises() {
     return `<a class="ex-row" href="#/exercise/${L.ex || ''}/${k}"><div class="ex-n">${esc(loadTitle(k))}<div class="muted small">${u[k].map(dayShort).join(' · ')}</div></div>
       <div class="ex-w">${L.kind === 'bw' ? '<span class="muted">BW</span>' : esc(loadDisplay(k))}</div><div class="ex-b">${badge}</div></a>`;
   }).join('');
+  const spare = Object.keys(p.loads).filter(k => !u[k] && p.loads[k].spare).map(k => `<a class="ex-row" href="#/exercise/${p.loads[k].ex}/${k}"><div class="ex-n">${esc(loadTitle(k))}</div><div class="ex-w">${esc(loadDisplay(k))}</div><div></div></a>`).join('');
   const other = Object.entries(p.exercises).filter(([id, e]) => !e.old && !Object.values(p.loads).some(l => l.ex === id))
     .map(([id, e]) => `<a class="ex-row" href="#/exercise/${id}"><div class="ex-n">${esc(e.name)}</div><div class="ex-w muted small">${esc(e.equip)}</div><div></div></a>`).join('');
   return `<div class="page"><h1>Упражнения и веса</h1>
     <input class="inp search" id="exsearch" placeholder="поиск по названию">
     <div class="card list" id="exlist">${rows}</div>
-    <h3>Шея, подготовка плеч, подвижность</h3><div class="card list">${other}</div></div>`;
+    ${spare ? `<h3>Для замен</h3><div class="card list">${spare}</div>` : ''}
+    <h3>Подготовка плеч и растяжка</h3><div class="card list">${other}</div></div>`;
 }
 // график: сумма повторов за тренировку, подписи — вес, где он менялся
 function progressChart(key, entries) {
@@ -385,7 +416,7 @@ export function viewExercise(exId, key, back = { href: '#/exercises', label: 'в
     const entries = all.slice().reverse();
     const v = loadValue(key);
     let control = '';
-    if (L.kind === 'ladder') control = `<select class="inp" data-setload="${key}">${v === null ? '<option selected disabled>— не выбран —</option>' : ''}${L.ladder.map(x => `<option ${x === v ? 'selected' : ''}>${esc(x)}</option>`).join('')}</select>`;
+    if (L.kind === 'ladder') control = `<select class="inp" data-setload="${key}">${v === null ? '<option selected disabled>— не выбран —</option>' : ''}${loadOptions(key).map(x => `<option ${v !== null && normW(x) === normW(v) ? 'selected' : ''}>${esc(x)}</option>`).join('')}</select>`;
     else if (L.kind === 'gear') {
       const opts = [...gearOptions(), ...(v?.gear === 'пояс' ? [gearStr(v)] : []), 'пояс…'];
       control = `<div class="row gap wrap"><select class="inp sm" data-setgear="${key}">${opts.map(o => `<option ${v && o === gearStr(v) ? 'selected' : ''}>${esc(o)}</option>`).join('')}</select>
@@ -406,7 +437,7 @@ export function viewExercise(exId, key, back = { href: '#/exercises', label: 'в
       ${recent}</section>` : ''}
     <section class="card"><h3>История</h3>
       ${progressChart(key, all)}
-      ${entries.length ? `<table class="tbl">${entries.map(x => `<tr><td><a href="#/workout/${x.s.id}">${fmtDate(x.s.date)}</a></td><td class="muted">${dayShort(x.s.dayId)}${x.s.intro ? ' · ввод' : ''}${x.s.sleepShort ? ' · &lt;6 ч' : ''}</td><td>${esc(entrySummary(key, x.e))}</td></tr>`).join('')}</table>` : '<p class="muted">Записей пока нет.</p>'}
+      ${entries.length ? `<table class="tbl">${entries.map(x => `<tr><td><a href="#/workout/${x.s.id}">${fmtDate(x.s.date)}</a></td><td class="muted">${dayShort(x.s.dayId)}${x.s.intro ? ' · ввод' : ''}${x.s.sleepShort ? ' · &lt;6 ч' : ''}</td><td>${esc(entryDetail(key, x.e))}</td></tr>`).join('')}</table>` : '<p class="muted">Записей пока нет.</p>'}
       ${hist.length ? `<h4>Изменения веса</h4><table class="tbl">${hist.map(h => `<tr><td>${fmtDate(h.date)}</td><td>${esc(fmtLoadVal(key, h.from))} → <b>${esc(fmtLoadVal(key, h.to))}</b></td><td class="muted">${esc(h.reason || '')}</td></tr>`).join('')}</table>` : ''}
     </section>`;
   }
@@ -428,48 +459,43 @@ export function viewExercise(exId, key, back = { href: '#/exercises', label: 'в
 export function viewLog() {
   const { startDate, weeks } = settings();
   const all = sessionsSorted();
-  const today = todayStr();
-  const curWeek = dayInfo(today).weekNo;
-  const nWeeks = Math.max(weeks, curWeek, ...all.map(s => dayInfo(s.date).weekNo).filter(n => n > 0));
-  const cols = [[0, 'Пн'], [1, 'Вт'], ...(P().days.WED ? [[2, 'Ср']] : []), [3, 'Чт'], [4, 'Пт']];
+  const q = queue();
+  const nWeeks = Math.max(weeks, q.week, ...all.map(sessionWeek));
+  const cols = weekDays(1).map(d => ({ W1D1: 'Пн', TUE: 'Вт', WED: 'Ср', W1D3: 'Чт', W1D4: 'Пт' }[d]));
+  const dm = d => `${+d.slice(8, 10)}.${d.slice(5, 7)}`;
   let grid = '';
   for (let w = 1; w <= nWeeks; w++) {
-    const wt = ((w - 1) % 2) + 1;
-    const cells = cols.map(([off, lbl]) => {
-      const date = addDays(startDate, (w - 1) * 7 + off);
-      const info = dayInfo(date);
-      const s = store.db.sessions[`${date}_${info.dayId}`];
-      const live = s && !s.deleted;
-      const cls = live ? (s.completed ? 'g-done' : 'g-part') : date < today ? 'g-miss' : date === today ? 'g-today' : '';
-      return `<a class="g-cell ${cls}" href="#/workout/${date}_${info.dayId}" title="${esc(fmtDate(date, { wd: true }))} · ${esc(P().days[info.dayId]?.title || '')}">${live ? (s.completed ? '✓' : '…') : date === today ? '•' : ''}</a>`;
+    const cells = weekDays(w).map(dayId => {
+      const slot = { week: w, dayId };
+      const s = slotSession(slot);
+      const isQ = sameSlot(slot, q);
+      const cls = s ? (s.completed ? 'g-done' : 'g-part') : isQ ? 'g-today' : slotBefore(slot, q) ? 'g-miss' : '';
+      return `<a class="g-cell ${cls}" href="${slotHref(slot)}" title="${esc(P().days[dayId]?.title || '')}${s ? ' · ' + esc(fmtDate(s.date, { wd: true })) : ''}">${s ? `<span>${s.completed ? '✓' : '…'}</span><small>${dm(s.date)}</small>` : isQ ? '•' : ''}</a>`;
     }).join('');
-    grid += `<div class="g-row ${w === curWeek ? 'g-cur' : ''}"><span class="g-w">${w}${w > weeks ? '*' : ''}<span class="muted"> W${wt}</span></span>${cells}</div>`;
+    grid += `<div class="g-row ${w === q.week ? 'g-cur' : ''}"><span class="g-w">${w}${w > weeks ? '*' : ''}<span class="muted"> W${weekType(w)}${isIntro(w) ? ' ввод' : ''}</span></span>${cells}</div>`;
   }
-  const doneN = all.filter(s => s.completed && s.date >= startDate).length;
-  // список по неделям
+  const doneN = all.filter(s => s.completed && s.date >= startDate && !P().days[s.dayId]?.free).length;
+  // список по неделям плана
   const byWeek = {};
-  for (const s of all.slice().reverse()) {
-    const wn = dayInfo(s.date).weekNo;
-    (byWeek[wn] ||= []).push(s);
-  }
-  const list = Object.keys(byWeek).map(Number).sort((a, b) => b - a).map(wn => {
+  for (const s of all.slice().reverse()) (byWeek[sessionWeek(s)] ||= []).push(s);
+  const list = Object.keys(byWeek).map(Number).sort((x, y) => byWeek[y][0].date.localeCompare(byWeek[x][0].date) || y - x).map(wn => {
     const rows = byWeek[wn].map(s => {
       const d = P().days[s.dayId];
-      const sets = Object.values(s.entries || {}).reduce((a, e) => a + e.sets.filter(x => x.done).length, 0);
+      const sets = Object.values(s.entries || {}).reduce((n, e) => n + e.sets.filter(x => x.done).length, 0);
       const dur = s.startedAt && s.endedAt ? fmtDur(new Date(s.endedAt) - new Date(s.startedAt)) : '';
       return `<a class="ex-row" href="#/workout/${s.id}"><div class="ex-n">${fmtDate(s.date, { wd: true })} · ${esc(d?.title || s.dayId)}
-        <div class="muted small">${sets} подходов${dur ? ' · ' + dur : ''}${s.intro ? ' · вводная' : ''}${s.sleepShort ? ' · спал &lt;6 ч' : ''}</div>
+        <div class="muted small">${[d?.free ? '' : `${sets} подходов`, dur, s.intro ? 'вводная' : '', s.sleepShort ? 'спал &lt;6 ч' : ''].filter(Boolean).join(' · ')}</div>
         ${s.note ? `<div class="small log-note">${esc(s.note)}</div>` : ''}</div>
         <div class="ex-b">${s.completed ? '<span class="tag ok">✓</span>' : '<span class="tag">не завершена</span>'}</div></a>`;
     }).join('');
-    return `<h4>${wn >= 1 ? `Неделя ${wn}` : 'До начала цикла'}</h4><div class="card list">${rows}</div>`;
+    return `<h4>${wn >= 1 ? `Неделя ${wn}` : 'Вне очереди'}</h4><div class="card list">${rows}</div>`;
   }).join('');
   return `<div class="page"><h1>Журнал</h1>
     <section class="card">
       <div class="row between"><h3>Цикл ${esc(P().cycle)}</h3><span class="muted small">сделано тренировок: ${doneN}</span></div>
-      <div class="g-head"><span class="g-w"></span>${cols.map(c => `<span>${c[1]}</span>`).join('')}</div>
+      <div class="g-head"><span class="g-w"></span>${cols.map(c => `<span>${c}</span>`).join('')}</div>
       <div class="grid-cycle">${grid}</div>
-      <p class="small muted">Нажми на клетку, чтобы открыть или записать тренировку за этот день. ✓ — завершена, … — начата, бледная клетка — пропущена.${P().days.WED ? '' : ' Среда (тренер) здесь не отмечается.'}</p>
+      <p class="small muted">Строка — неделя плана, под галочкой — день, когда сделал на самом деле. • — следующая по очереди, бледная клетка — пропущена. Нажми на любую, чтобы открыть или записать; дату можно поправить внутри.</p>
     </section>
     <section class="card"><h3>Выгрузка</h3>
       <p class="small muted">Таблица: одна строка — один подход (дата, день, упражнение, вес, повторы, RPE, заметка). Открывается в Excel и Google Таблицах.</p>
@@ -545,6 +571,7 @@ export function viewRef() {
 // ---------- ЕЩЁ (телефон) ----------
 export function viewMore() {
   return `<div class="page"><h1>Ещё</h1><div class="card list">
+    <a class="ex-row" href="#/workout/${todayStr()}_STRETCH"><div class="ex-n">Растяжка</div></a>
     <a class="ex-row" href="#/measures"><div class="ex-n">Замеры</div></a>
     <a class="ex-row" href="#/issues"><div class="ex-n">Если что-то пошло не так</div></a>
     <a class="ex-row" href="#/ref"><div class="ex-n">Справочник</div></a>
@@ -584,7 +611,7 @@ export function viewSettings() {
       <p class="small muted">Загрузка принимает либо полную выгрузку, либо файл программы (program.json).</p>
       <button class="btn ghost danger sm mt" data-act="reset">Стереть данные на этом устройстве</button>
     </section>
-    <p class="muted small center">Версия приложения: 4 · 26 дек</p>
+    <p class="muted small center">Версия приложения: 5 · 26 дек</p>
   </div>`;
 }
 

@@ -94,6 +94,13 @@ function buildSegments(block, names) {
       const i = m % per;
       segs.push({ label: names[i], sub: `Минута ${m + 1} из ${total} · раунд ${Math.floor(m / per) + 1} из ${Math.ceil(total / per)}`, sec: 60, kind: 'work' });
     }
+  } else if (block.kind === 'check') {
+    // растяжка: отрезки у каждого упражнения свои, между ними — время сменить положение
+    const flat = block.items.flatMap((it, i) => (it.segs || []).map(([sub, sec]) => ({ label: names[i], sub, sec })));
+    flat.forEach((x, i) => {
+      segs.push({ label: 'Приготовься', sub: `дальше: ${x.label}${x.sub ? ' · ' + x.sub : ''}`, sec: i ? 8 : 5, kind: 'pause' });
+      segs.push({ label: x.label, sub: `${x.sub ? x.sub + ' · ' : ''}${i + 1} из ${flat.length}`, sec: x.sec, kind: 'work' });
+    });
   } else if (block.kind === 'interval') {
     const per = block.items.length;
     for (let r = 0; r < block.rounds; r++) for (let i = 0; i < per; i++) {
@@ -106,7 +113,8 @@ function buildSegments(block, names) {
 }
 
 const bt = { segs: [], i: 0, segEnd: 0, paused: false, left: 0, raf: null, lastBeep: -1 };
-export function openBlockTimer(block, names, title) {
+export function openBlockTimer(block, names, title, onDone = null) {
+  bt.onDone = onDone;
   stopRest();
   bt.segs = buildSegments(block, names);
   bt.i = 0; bt.done = false; bt.paused = true; bt.left = bt.segs[0].sec * 1000; bt.lastBeep = -1;
@@ -164,7 +172,7 @@ function loopBT() {
     if (left <= 0) {
       if (bt.i >= bt.segs.length - 1) {
         signal('end');
-        bt.paused = true; bt.left = 0; bt.done = true;
+        bt.paused = true; bt.left = 0; bt.done = true; bt.onDone?.();
         renderBT();
         return;
       }
@@ -172,6 +180,7 @@ function loopBT() {
       bt.lastBeep = -1;
       bt.segEnd += bt.segs[bt.i].sec * 1000;
       signal(bt.segs[bt.i].kind === 'work' ? 'go' : 'tick');
+      renderBT(); // сменилось упражнение — обновить подписи
       left = bt.segEnd - Date.now();
     }
     bt.left = left;

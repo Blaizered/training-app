@@ -1,29 +1,66 @@
 // Календарь цикла, текущие веса и проверка правил прибавки
 import { store } from './store.js';
-import { daysBetween, dow, todayStr, addDays, normW, num, fmtNum, fmtDate } from './util.js';
+import { daysBetween, todayStr, addDays, normW, num, fmtNum, fmtDate } from './util.js';
 
-export const P = () => store.db.program;
+// Программа + свои упражнения, добавленные в приложении
+let pCache = null, pFor = null, cFor = null;
+export function P() {
+  const prog = store.db.program, custom = store.db.state.custom;
+  if (!prog) return null;
+  if (pFor === prog && cFor === custom && pCache) return pCache;
+  const ids = Object.keys(custom || {});
+  pCache = ids.length ? {
+    ...prog,
+    exercises: { ...prog.exercises, ...Object.fromEntries(ids.map(id => [id, { name: custom[id].name, equip: 'своё упражнение', custom: true }])) },
+    loads: { ...prog.loads, ...Object.fromEntries(ids.map(id => [id, { ex: id, kind: 'text', value: null, range: 'вес, если есть', spare: true }])) },
+  } : prog;
+  pFor = prog; cFor = custom;
+  return pCache;
+}
 
-// ---------- календарь ----------
+// ---------- цикл и очередь ----------
+// Место в плане = неделя + день. Очередь (state.settings.queue) показывает следующую тренировку; дата записи — фактическая.
 export function settings() {
   const d = P()?.defaults || {};
   const s = store.db.state.settings || {};
   return { startDate: s.startDate || d.startDate, introWeeks: s.introWeeks ?? d.introWeeks ?? 0, weeks: d.weeks || 6 };
 }
-export function dayInfo(date) {
-  const { startDate, introWeeks, weeks } = settings();
-  const diff = daysBetween(startDate, date);
-  const weekNo = Math.floor(diff / 7) + 1;
-  const wtype = weekNo >= 1 ? ((weekNo - 1) % 2) + 1 : 1;
-  const intro = weekNo >= 1 && weekNo <= introWeeks;
-  const d = dow(date);
-  let dayId = null, kind = 'rest';
-  if (d === 1) { dayId = `W${wtype}D1`; kind = 'train'; }
-  else if (d === 2) { dayId = 'TUE'; kind = 'train'; }
-  else if (d === 3) { if (P()?.days?.WED) { dayId = 'WED'; kind = 'train'; } else kind = 'coach'; }
-  else if (d === 4) { dayId = `W${wtype}D3`; kind = 'train'; }
-  else if (d === 5) { dayId = `W${wtype}D4`; kind = 'train'; }
-  return { weekNo, wtype, intro, dayId, kind, weeks, before: weekNo < 1, after: weekNo > weeks };
+export const weekType = w => ((w - 1) % 2) + 1;
+export function weekDays(w) {
+  const t = weekType(w);
+  return [`W${t}D1`, 'TUE', 'WED', `W${t}D3`, `W${t}D4`].filter(d => P().days[d]);
+}
+export const isIntro = w => w >= 1 && w <= settings().introWeeks;
+export function queue() {
+  const q = store.db.state.settings?.queue || P().defaults.queue || { week: 1, dayId: weekDays(1)[0] };
+  return weekDays(q.week).includes(q.dayId) ? q : { week: q.week, dayId: weekDays(q.week)[0] };
+}
+export function stepSlot(q, dir) {
+  const days = weekDays(q.week), i = days.indexOf(q.dayId) + dir;
+  if (i >= 0 && i < days.length) return { week: q.week, dayId: days[i] };
+  const w = q.week + dir;
+  if (w < 1) return null;
+  const nd = weekDays(w);
+  return { week: w, dayId: dir > 0 ? nd[0] : nd[nd.length - 1] };
+}
+export const sameSlot = (a, b) => !!a && !!b && a.week === b.week && a.dayId === b.dayId;
+export function slotBefore(a, b) {
+  return a.week !== b.week ? a.week < b.week : weekDays(a.week).indexOf(a.dayId) < weekDays(b.week).indexOf(b.dayId);
+}
+export function slotSession(q) {
+  return sessionsSorted().filter(s => s.week === q.week && s.dayId === q.dayId).pop() || null;
+}
+export const slotHref = q => `#/workout/${slotSession(q)?.id || `${todayStr()}_${q.dayId}_${q.week}`}`;
+// следующая по очереди после завершённой; уже сделанные пропускаются
+export function advance(q) {
+  let n = stepSlot(q, 1);
+  for (let i = 0; i < 60 && slotSession(n)?.completed; i++) n = stepSlot(n, 1);
+  return n;
+}
+// неделя записи: у старых записей без недели — по календарю; 0 — вне очереди
+export function sessionWeek(s) {
+  if (s.week !== undefined && s.week !== null) return s.week;
+  return Math.floor(daysBetween(settings().startDate, s.date) / 7) + 1;
 }
 
 // ---------- блоки дня ----------
@@ -37,6 +74,15 @@ export function dayBlocks(dayId, date) {
     const blk = typeof b === 'string' ? { ...p.blocks[b], ref: b } : b;
     return { ...blk, idx: i };
   });
+}
+// блоки конкретной записи: состав на день создания записи + замены упражнений
+export function sessionBlocks(s) {
+  const blocks = dayBlocks(s.dayId, s.layout || s.id.slice(0, 10));
+  if (!s.swaps || !Object.keys(s.swaps).length) return blocks;
+  return blocks.map(b => !b.items ? b : ({ ...b, items: b.items.map((it, i) => {
+    const w = s.swaps[`b${b.idx}i${i}`];
+    return w && P().exercises[w.ex] ? { ...it, ex: w.ex, load: w.load, noGate: true, swappedFrom: it.ex } : it;
+  }) }));
 }
 export function itemSets(block, item) {
   return item.sets ?? block.rounds ?? 1;
@@ -56,7 +102,7 @@ export function usage() {
   usageFor = P();
   return usageCache;
 }
-const DAY_SHORT = { TUE: 'Вт', WED: 'Ср', W1D1: 'W1 Пн', W1D3: 'W1 Чт', W1D4: 'W1 Пт', W2D1: 'W2 Пн', W2D3: 'W2 Чт', W2D4: 'W2 Пт' };
+const DAY_SHORT = { TUE: 'Вт', WED: 'Ср', STRETCH: 'Растяжка', W1D1: 'W1 Пн', W1D3: 'W1 Чт', W1D4: 'W1 Пт', W2D1: 'W2 Пн', W2D3: 'W2 Чт', W2D4: 'W2 Пт' };
 export const dayShort = id => DAY_SHORT[id] || id;
 export function loadTitle(key) {
   const L = P().loads[key];
@@ -65,7 +111,7 @@ export function loadTitle(key) {
   const name = ex?.name || key;
   // если одно упражнение с разными весами в разные дни — добавить день
   const twins = Object.entries(P().loads).filter(([k, l]) => l.ex === L.ex && k !== key);
-  if (twins.length) return `${name} · ${(usage()[key] || []).map(dayShort).join(', ')}`;
+  if (twins.length && usage()[key]) return `${name} · ${usage()[key].map(dayShort).join(', ')}`;
   return name;
 }
 
@@ -220,6 +266,23 @@ export function entrySummary(key, e) {
   const w = L && L.kind !== 'bw' ? (st.weights.join(' / ') || '—') : '';
   const r = e.sets.filter(x => x.done).map(x => x.r || '?').join('·');
   return `${w ? w + ' × ' : ''}${r}${st.rpeMax !== null ? ` @${fmtNum(st.rpeMax)}` : ''}`;
+}
+
+// по каждому подходу: вес, повторы и RPE
+export function entryDetail(key, e) {
+  const L = P().loads[key];
+  const bw = !L || L.kind === 'bw';
+  const w = x => { const t = String(x.w || '').trim(); return /^[\d.,+]+$/.test(t) ? `${t} кг` : t; };
+  const done = e.sets.filter(x => x.done);
+  const ws = [...new Set(done.map(w))];
+  const same = bw || ws.length <= 1;
+  const list = done.map(x => `${!same && w(x) ? w(x) + ' × ' : ''}${x.r || '?'}${num(x.rpe) !== null ? ' @' + fmtNum(num(x.rpe)) : ''}`).join(' · ');
+  return `${same && !bw && ws[0] ? ws[0] + ' × ' : ''}${list}`;
+}
+// что можно выбрать в поле «вес»
+export function loadOptions(key) {
+  const L = P().loads[key];
+  return L.options ? [...L.options, ...L.ladder.filter(x => !L.options.includes(x))] : [...L.ladder];
 }
 
 // ---------- проверка правила ----------

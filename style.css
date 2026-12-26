@@ -160,7 +160,7 @@ textarea.inp { resize: vertical; }
 .it-tech { background: var(--card2); border-radius: 10px; padding: 10px 12px; font-size: 14px; margin: 8px 0; }
 .rule { margin-top: 8px; font-size: 13px; color: var(--muted); }
 .sets { margin-top: 6px; max-width: 640px; }
-.set { display: grid; grid-template-columns: 26px minmax(96px, 1.4fr) 72px 74px 44px; gap: 6px; align-items: center; padding: 4px 6px; border-radius: 9px; border: 1px solid transparent; }
+.set { display: grid; grid-template-columns: 26px minmax(96px, 1.4fr) 72px 104px 44px; gap: 6px; align-items: center; padding: 4px 6px; border-radius: 9px; border: 1px solid transparent; }
 .set-h { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; padding-top: 0; padding-bottom: 0; }
 .s-n { text-align: center; font-weight: 700; color: var(--muted); }
 .set .inp { padding: 8px 7px; text-align: center; font-size: 15px; font-weight: 650; color: var(--text); }
@@ -285,12 +285,12 @@ button.ck-info { display: inline-grid; place-items: center; width: 22px; height:
 button.ck-info.on { border-color: var(--accent); color: var(--accent); }
 .ck-full { background: var(--card2); border-radius: 10px; padding: 10px 12px; margin-top: 8px; }
 /* журнал */
-.g-head, .g-row { display: grid; grid-template-columns: 64px repeat(4, minmax(36px, 64px)); gap: 6px; align-items: center; }
+.g-head, .g-row { display: grid; grid-template-columns: 84px repeat(5, minmax(36px, 64px)); gap: 6px; align-items: center; }
 .g-head { font-size: 12px; color: var(--muted); margin-bottom: 4px; }
 .g-head span { text-align: center; }
 .g-row { margin-bottom: 6px; }
 .g-w { font-size: 13px; font-weight: 600; }
-.g-cell { height: 34px; border-radius: 8px; background: var(--card2); display: grid; place-items: center; text-decoration: none; font-weight: 800; color: var(--muted); border: 1px solid transparent; }
+.g-cell { height: 38px; line-height: 1.05; align-content: center; border-radius: 8px; background: var(--card2); display: grid; place-items: center; text-decoration: none; font-weight: 800; color: var(--muted); border: 1px solid transparent; }
 .g-cell:hover { border-color: var(--line); }
 .g-done { background: var(--okbg); color: var(--ok); }
 .g-part { background: var(--warnbg); color: var(--warn); }
@@ -308,6 +308,14 @@ button.ck-info.on { border-color: var(--accent); color: var(--accent); }
 .c-ax { fill: var(--muted); font-size: 11px; }
 .c-w { fill: var(--text); font-size: 11px; font-weight: 600; }
 @media (max-width: 520px) {
-  .set { grid-template-columns: 20px minmax(80px, 1.4fr) 56px 64px 40px; gap: 4px; padding: 4px 3px; }
-  .g-head, .g-row { grid-template-columns: 54px repeat(4, 1fr); }
+  .set { grid-template-columns: 20px minmax(76px, 1.2fr) 50px 88px 40px; gap: 4px; padding: 4px 3px; }
+  .g-head, .g-row { grid-template-columns: 52px repeat(5, 1fr); gap: 4px; }
 }
+
+.g-cell small { font-size: 10px; font-weight: 500; opacity: .8; }
+.wk-date { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
+.wk-date .lbl { margin: 0; } .wk-date .inp { width: 160px; padding: 6px 8px; }
+button.ex-row { width: 100%; background: none; border: 0; border-top: 1px solid var(--line); color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.swaplist { max-height: 46vh; overflow: auto; }
+.pick .ex-w { max-width: 130px; }
+@media (max-width: 520px) { .set select.s-rpe { padding: 8px 2px; font-size: 13px; } }
