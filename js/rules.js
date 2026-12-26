@@ -20,16 +20,18 @@ export function dayInfo(date) {
   let dayId = null, kind = 'rest';
   if (d === 1) { dayId = `W${wtype}D1`; kind = 'train'; }
   else if (d === 2) { dayId = 'TUE'; kind = 'train'; }
-  else if (d === 3) kind = 'coach';
+  else if (d === 3) { if (P()?.days?.WED) { dayId = 'WED'; kind = 'train'; } else kind = 'coach'; }
   else if (d === 4) { dayId = `W${wtype}D3`; kind = 'train'; }
   else if (d === 5) { dayId = `W${wtype}D4`; kind = 'train'; }
   return { weekNo, wtype, intro, dayId, kind, weeks, before: weekNo < 1, after: weekNo > weeks };
 }
 
 // ---------- блоки дня ----------
-export function dayBlocks(dayId) {
+// старые записи открываются в том составе дня, в котором делались: program.oldDays = [{ before, days }]
+export function dayBlocks(dayId, date) {
   const p = P();
-  const day = p.days[dayId];
+  const old = date && (p.oldDays || []).find(o => date < o.before && o.days[dayId]);
+  const day = old ? old.days[dayId] : p.days[dayId];
   if (!day) return [];
   return day.blocks.map((b, i) => {
     const blk = typeof b === 'string' ? { ...p.blocks[b], ref: b } : b;
@@ -54,7 +56,7 @@ export function usage() {
   usageFor = P();
   return usageCache;
 }
-const DAY_SHORT = { TUE: 'Вт', W1D1: 'W1 Пн', W1D3: 'W1 Чт', W1D4: 'W1 Пт', W2D1: 'W2 Пн', W2D3: 'W2 Чт', W2D4: 'W2 Пт' };
+const DAY_SHORT = { TUE: 'Вт', WED: 'Ср', W1D1: 'W1 Пн', W1D3: 'W1 Чт', W1D4: 'W1 Пт', W2D1: 'W2 Пн', W2D3: 'W2 Чт', W2D4: 'W2 Пт' };
 export const dayShort = id => DAY_SHORT[id] || id;
 export function loadTitle(key) {
   const L = P().loads[key];

@@ -112,7 +112,7 @@ function commit(s, now = false) {
   store.db.sessions[s.id] = s;
   if (now) putSession(s); else saveSession(s);
 }
-function blockOf(s, bIdx) { return dayBlocks(s.dayId)[bIdx]; }
+function blockOf(s, bIdx) { return dayBlocks(s.dayId, s.date)[bIdx]; }
 function ensureEntry(s, k) {
   const m = /^b(\d+)i(\d+)$/.exec(k);
   const b = blockOf(s, +m[1]), it = b.items[+m[2]];
@@ -295,7 +295,7 @@ function bind() {
       case 'start': commit(s, true); keepAwake(true); rerenderKeepScroll(); break;
       case 'finish': {
         const all = Object.values(s.entries), done = all.reduce((n, e) => n + e.sets.filter(x => x.done).length, 0);
-        const planned = dayBlocks(s.dayId).filter(b => b.items && b.kind !== 'check').reduce((n, b) => n + b.items.reduce((m, it) => m + itemSets(b, it), 0), 0);
+        const planned = dayBlocks(s.dayId, s.date).filter(b => b.items && b.kind !== 'check').reduce((n, b) => n + b.items.reduce((m, it) => m + itemSets(b, it), 0), 0);
         if (done < planned && !confirm(`Отмечено ${done} из ${planned} подходов. Завершить тренировку?`)) break;
         finishWorkout(); break;
       }
@@ -325,7 +325,7 @@ function bind() {
       case 'signal': {
         const id = a.dataset.id, st = store.db.state.issues[id] || { signals: [] };
         setIssue(id, { signals: [...new Set([...(st.signals || []), todayStr()])] });
-        if (id === 'neck' && loadValue('neck_effort') !== P().loads.neck_effort.ladder[0]) setLoad('neck_effort', P().loads.neck_effort.ladder[0], 'сигнал шеи');
+        if (id === 'neck' && !P().days.WED && loadValue('neck_effort') !== P().loads.neck_effort?.ladder[0]) setLoad('neck_effort', P().loads.neck_effort.ladder[0], 'сигнал шеи');
         toast('Сигнал записан'); rerenderKeepScroll(); break;
       }
       case 'stepnext': { const st = store.db.state.issues[a.dataset.id] || { step: 0 }; setIssue(a.dataset.id, { step: (st.step || 0) + 1, since: todayStr() }); rerenderKeepScroll(); break; }
@@ -420,7 +420,7 @@ function exportCsv() {
   const head = ['дата', 'день', 'тренировка', 'блок', 'упражнение', 'подход', 'вес', 'повторы', 'RPE', 'вводная', 'спал <6 ч', 'заметка'];
   const rows = [head];
   for (const s of sessionsSorted()) {
-    const blocks = dayBlocks(s.dayId);
+    const blocks = dayBlocks(s.dayId, s.date);
     Object.entries(s.entries || {}).sort(([a], [b]) => a.localeCompare(b, 'en', { numeric: true })).forEach(([k, e]) => {
       const m = /^b(\d+)i(\d+)$/.exec(k);
       const blk = blocks[+m[1]];

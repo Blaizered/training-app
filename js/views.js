@@ -125,7 +125,7 @@ function prevEntry(session, key) {
 const RPE_OPTS = ['6', '6.5', '7', '7.5', '8', '8.5', '9', '9.5', '10'];
 export function sessionProgress(session) {
   let planned = 0, done = 0;
-  for (const b of dayBlocks(session.dayId)) {
+  for (const b of dayBlocks(session.dayId, session.date)) {
     if (!b.items || b.kind === 'check' || b.kind === 'note') continue;
     b.items.forEach((it, i) => {
       const n = itemSets(b, it);
@@ -139,7 +139,7 @@ export function viewWorkout(session) {
   const p = P();
   const day = p.days[session.dayId];
   if (!day) return `<div class="page"><p>День не найден.</p></div>`;
-  const blocks = dayBlocks(session.dayId);
+  const blocks = dayBlocks(session.dayId, session.date);
   const intro = session.intro;
   const elapsed = session.startedAt ? fmtDur((session.endedAt ? new Date(session.endedAt) : new Date()) - new Date(session.startedAt)) : null;
   const pr = sessionProgress(session);
@@ -293,9 +293,9 @@ function renderItem(session, b, it, i, intro, next) {
 // ---------- ПРОГРАММА ----------
 export function viewProgram(tab = '1') {
   const p = P();
-  const ids = tab === '2' ? ['W2D1', 'TUE', 'W2D3', 'W2D4'] : ['W1D1', 'TUE', 'W1D3', 'W1D4'];
-  const dow = { W1D1: 'Пн', W2D1: 'Пн', TUE: 'Вт', W1D3: 'Чт', W2D3: 'Чт', W1D4: 'Пт', W2D4: 'Пт' };
-  const days = ids.map(id => {
+  const ids = tab === '2' ? ['W2D1', 'TUE', 'WED', 'W2D3', 'W2D4'] : ['W1D1', 'TUE', 'WED', 'W1D3', 'W1D4'];
+  const dow = { W1D1: 'Пн', W2D1: 'Пн', TUE: 'Вт', WED: 'Ср', W1D3: 'Чт', W2D3: 'Чт', W1D4: 'Пт', W2D4: 'Пт' };
+  const days = ids.filter(id => p.days[id]).map(id => {
     const d = p.days[id];
     const blocks = dayBlocks(id).map(b => {
       if (b.kind === 'note') return `<div class="pb"><div class="pb-t">${esc(b.title)}</div><div class="muted small">${md(b.note)}</div></div>`;
@@ -323,7 +323,7 @@ export function viewProgram(tab = '1') {
 export function viewExercises() {
   const p = P();
   const u = usage();
-  const order = ['W1D1', 'TUE', 'W1D3', 'W1D4', 'W2D1', 'W2D3', 'W2D4'];
+  const order = ['W1D1', 'TUE', 'WED', 'W1D3', 'W1D4', 'W2D1', 'W2D3', 'W2D4'];
   const keys = Object.keys(p.loads).filter(k => u[k]).sort((a, b) => {
     const ia = Math.min(...u[a].map(d => order.indexOf(d))), ib = Math.min(...u[b].map(d => order.indexOf(d)));
     return ia - ib;
@@ -335,7 +335,7 @@ export function viewExercises() {
     return `<a class="ex-row" href="#/exercise/${L.ex || ''}/${k}"><div class="ex-n">${esc(loadTitle(k))}<div class="muted small">${u[k].map(dayShort).join(' · ')}</div></div>
       <div class="ex-w">${L.kind === 'bw' ? '<span class="muted">BW</span>' : esc(loadDisplay(k))}</div><div class="ex-b">${badge}</div></a>`;
   }).join('');
-  const other = Object.entries(p.exercises).filter(([id]) => !Object.values(p.loads).some(l => l.ex === id))
+  const other = Object.entries(p.exercises).filter(([id, e]) => !e.old && !Object.values(p.loads).some(l => l.ex === id))
     .map(([id, e]) => `<a class="ex-row" href="#/exercise/${id}"><div class="ex-n">${esc(e.name)}</div><div class="ex-w muted small">${esc(e.equip)}</div><div></div></a>`).join('');
   return `<div class="page"><h1>Упражнения и веса</h1>
     <input class="inp search" id="exsearch" placeholder="поиск по названию">
@@ -431,7 +431,7 @@ export function viewLog() {
   const today = todayStr();
   const curWeek = dayInfo(today).weekNo;
   const nWeeks = Math.max(weeks, curWeek, ...all.map(s => dayInfo(s.date).weekNo).filter(n => n > 0));
-  const cols = [[0, 'Пн'], [1, 'Вт'], [3, 'Чт'], [4, 'Пт']];
+  const cols = [[0, 'Пн'], [1, 'Вт'], ...(P().days.WED ? [[2, 'Ср']] : []), [3, 'Чт'], [4, 'Пт']];
   let grid = '';
   for (let w = 1; w <= nWeeks; w++) {
     const wt = ((w - 1) % 2) + 1;
@@ -469,7 +469,7 @@ export function viewLog() {
       <div class="row between"><h3>Цикл ${esc(P().cycle)}</h3><span class="muted small">сделано тренировок: ${doneN}</span></div>
       <div class="g-head"><span class="g-w"></span>${cols.map(c => `<span>${c[1]}</span>`).join('')}</div>
       <div class="grid-cycle">${grid}</div>
-      <p class="small muted">Нажми на клетку, чтобы открыть или записать тренировку за этот день. ✓ — завершена, … — начата, бледная клетка — пропущена. Среда (тренер) здесь не отмечается.</p>
+      <p class="small muted">Нажми на клетку, чтобы открыть или записать тренировку за этот день. ✓ — завершена, … — начата, бледная клетка — пропущена.${P().days.WED ? '' : ' Среда (тренер) здесь не отмечается.'}</p>
     </section>
     <section class="card"><h3>Выгрузка</h3>
       <p class="small muted">Таблица: одна строка — один подход (дата, день, упражнение, вес, повторы, RPE, заметка). Открывается в Excel и Google Таблицах.</p>
@@ -584,7 +584,7 @@ export function viewSettings() {
       <p class="small muted">Загрузка принимает либо полную выгрузку, либо файл программы (program.json).</p>
       <button class="btn ghost danger sm mt" data-act="reset">Стереть данные на этом устройстве</button>
     </section>
-    <p class="muted small center">Версия приложения: 3 · 8 дек</p>
+    <p class="muted small center">Версия приложения: 4 · 26 дек</p>
   </div>`;
 }
 
