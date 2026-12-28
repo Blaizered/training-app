@@ -2,18 +2,42 @@
 import { store } from './store.js';
 import { daysBetween, todayStr, addDays, normW, num, fmtNum, fmtDate } from './util.js';
 
+// ---------- снаряды для замен ----------
+export const GEARS = {
+  kb: { name: 'Гири' }, db: { name: 'Гантели' }, rings: { name: 'Кольца' }, bw: { name: 'Свой вес' }, band: { name: 'Лента' },
+};
+const KB1 = ['16 кг', '20 кг', '24 кг', '28 кг'], KB2 = ['16+20 кг', '20+24 кг', '24+28 кг'];
+const TOP_RULE = { type: 'gate', n: 2, allDone: true, rpeMax: 8, top: true, text: 'Все подходы по верхней границе повторов (или всё заданное время) при RPE ≤8 две тренировки подряд → следующий вес.' };
+function gearLoad(c) {
+  if (c.gear === 'kb') return { kind: 'ladder', ladder: c.pair ? KB2 : KB1, options: [...KB1, ...KB2], value: null, rule: TOP_RULE };
+  if (c.gear === 'db') return { kind: 'num', unit: 'кг', step: 1, max: 32, value: null, rule: TOP_RULE };
+  if (c.gear === 'rings' || c.gear === 'bw') return { kind: 'gear', value: { gear: 'без', kg: 0 }, rule: TOP_RULE };
+  return { kind: 'text', value: null, range: c.gear === 'band' ? 'лента' : 'вес, если есть' };
+}
+// какой вес использовать для формы замены: родной вес упражнения или вариант с другим снарядом
+export function formLoad(f) {
+  if (f.key && loadGear(f.key) === f.gear) return P().loads[f.key];
+  return gearLoad({ gear: f.gear });
+}
+// снаряд, с которым записан вес
+export function loadGear(key) {
+  const L = P().loads[key];
+  return L.gear || P().exercises[L.ex]?.gear || (L.kind === 'num' ? 'db' : L.kind === 'gear' ? 'rings' : L.kind === 'bw' ? 'bw' : 'kb');
+}
+
 // Программа + свои упражнения, добавленные в приложении
 let pCache = null, pFor = null, cFor = null;
 export function P() {
   const prog = store.db.program, custom = store.db.state.custom;
   if (!prog) return null;
   if (pFor === prog && cFor === custom && pCache) return pCache;
-  const ids = Object.keys(custom || {});
-  pCache = ids.length ? {
-    ...prog,
-    exercises: { ...prog.exercises, ...Object.fromEntries(ids.map(id => [id, { name: custom[id].name, equip: 'своё упражнение', custom: true }])) },
-    loads: { ...prog.loads, ...Object.fromEntries(ids.map(id => [id, { ex: id, kind: 'text', value: null, range: 'вес, если есть', spare: true }])) },
-  } : prog;
+  const exs = { ...prog.exercises }, loads = { ...prog.loads };
+  for (const [id, c] of Object.entries(custom || {})) {
+    const base = prog.exercises[c.ex || c.like];
+    if (!c.ex) exs[id] = { ...(base || {}), name: c.name, equip: GEARS[c.gear]?.name || base?.equip || 'своё упражнение', gear: c.gear || base?.gear, lib: false, custom: true };
+    loads[id] = { ex: c.ex || id, spare: true, own: true, gear: c.gear, ...gearLoad(c) };
+  }
+  pCache = { ...prog, exercises: exs, loads };
   pFor = prog; cFor = custom;
   return pCache;
 }
@@ -64,8 +88,46 @@ export function sessionWeek(s) {
 }
 
 // ---------- блоки дня ----------
+// правки, сохранённые на будущее (state.plan), накладываются на текущую программу; место = день | упражнение | какое по счёту в дне
 // старые записи открываются в том составе дня, в котором делались: program.oldDays = [{ before, days }]
 export function dayBlocks(dayId, date) {
+  const raw = rawBlocks(dayId, date);
+  return date ? raw : withMods(raw, planMods(dayId));
+}
+export function slotKeys(dayId) {
+  const n = {}, out = {};
+  for (const b of rawBlocks(dayId)) (b.items || []).forEach((it, i) => {
+    n[it.ex] = (n[it.ex] || 0) + 1;
+    out[`b${b.idx}i${i}`] = `${dayId}|${it.ex}|${n[it.ex]}`;
+  });
+  return out;
+}
+export function planMods(dayId) {
+  const plan = store.db.state.plan || {}, out = {};
+  for (const [k, slot] of Object.entries(slotKeys(dayId))) if (plan[slot]?.mod) out[k] = { ...plan[slot].mod, plan: true };
+  return out;
+}
+// изменение одного места: другое упражнение, снаряд, повторы, число подходов (0 — убрано)
+function applyMod(b, it, m) {
+  const p = P();
+  const o = { ...it, base: it, mod: m };
+  if (m.ex && p.exercises[m.ex] && (!m.load || p.loads[m.load])) {
+    o.ex = m.ex; o.load = m.load;
+    if (m.ex !== it.ex || m.load !== it.load) {
+      o.swappedFrom = it.ex;
+      o.noGate = !(m.plan && p.loads[m.load]?.spare); // своё правило прибавки работает только у сохранённой замены
+    }
+  }
+  if (m.reps) { o.reps = m.reps; o.r = m.r || undefined; o.time = m.time || undefined; o.max = !!m.max; o.perSide = !!m.perSide; }
+  if (m.sets !== undefined) o.sets = m.sets;
+  if (m.w) o.w = m.w;
+  return o;
+}
+function withMods(blocks, mods) {
+  if (!Object.keys(mods).length) return blocks;
+  return blocks.map(b => !b.items ? b : { ...b, items: b.items.map((it, i) => { const m = mods[`b${b.idx}i${i}`]; return m ? applyMod(b, it, m) : it; }) });
+}
+function rawBlocks(dayId, date) {
   const p = P();
   const old = date && (p.oldDays || []).find(o => date < o.before && o.days[dayId]);
   const day = old ? old.days[dayId] : p.days[dayId];
@@ -75,31 +137,71 @@ export function dayBlocks(dayId, date) {
     return { ...blk, idx: i };
   });
 }
-// блоки конкретной записи: состав на день создания записи + замены упражнений
+// блоки конкретной записи: состав на день создания записи + изменения этой тренировки
+export function sessionMods(s) {
+  return s.mods || Object.fromEntries(Object.entries(s.swaps || {}).map(([k, w]) => [k, { ex: w.ex, load: w.load }]));
+}
 export function sessionBlocks(s) {
-  const blocks = dayBlocks(s.dayId, s.layout || s.id.slice(0, 10));
-  if (!s.swaps || !Object.keys(s.swaps).length) return blocks;
-  return blocks.map(b => !b.items ? b : ({ ...b, items: b.items.map((it, i) => {
-    const w = s.swaps[`b${b.idx}i${i}`];
-    return w && P().exercises[w.ex] ? { ...it, ex: w.ex, load: w.load, noGate: true, swappedFrom: it.ex } : it;
-  }) }));
+  return withMods(rawBlocks(s.dayId, s.layout || s.id.slice(0, 10)), sessionMods(s));
+}
+// сколько подходов по программе (с сохранёнными правками) — от него считается «сделаны все»
+export function plannedSets(s, k) {
+  const [, bi, ii] = /^b(\d+)i(\d+)$/.exec(k);
+  const b = rawBlocks(s.dayId, s.layout || s.id.slice(0, 10))[+bi], it = b.items[+ii];
+  const m = sessionMods(s)[k];
+  const pm = planMods(s.dayId)[k];
+  if (m?.ex && m.ex !== (pm?.ex || it.ex)) return m.sets ?? itemSets(b, it);
+  return pm?.sets || itemSets(b, it);
+}
+// чем тренировка отличается от сохранённого плана: [{ k, was, now, mod, days }]
+const FIELDS = ['ex', 'load', 'reps', 'sets', 'perSide'];
+export function planDiff(s) {
+  if ((P().oldDays || []).some(o => (s.layout || s.id.slice(0, 10)) < o.before && o.days[s.dayId])) return [];
+  const mods = sessionMods(s), pm = planMods(s.dayId), keys = slotKeys(s.dayId), out = [];
+  const raw = rawBlocks(s.dayId);
+  for (const [k, slot] of Object.entries(keys)) {
+    if (!mods[k] && !pm[k]) continue;
+    const [, bi, ii] = /^b(\d+)i(\d+)$/.exec(k);
+    const b = raw[+bi], it = b.items[+ii];
+    if (b.kind === 'check') continue;
+    const was = pm[k] ? applyMod(b, it, pm[k]) : it, now = mods[k] ? applyMod(b, it, mods[k]) : it;
+    const val = (x, f) => f === 'sets' ? itemSets(b, x) : f === 'perSide' ? !!x.perSide : x[f];
+    if (FIELDS.every(f => val(was, f) === val(now, f))) continue;
+    // тот же общий блок в других днях (например, круг обоих понедельников)
+    const tail = slot.slice(slot.indexOf('|')), ref = b.ref;
+    const days = !ref ? [s.dayId] : Object.keys(P().days).filter(d => P().days[d].blocks.includes(ref) && Object.values(slotKeys(d)).includes(d + tail));
+    // хранится только отличие от программы
+    const mod = {};
+    if (now.ex !== it.ex || now.load !== it.load) { mod.ex = now.ex; mod.load = now.load; }
+    if (now.reps !== it.reps || !!now.perSide !== !!it.perSide) Object.assign(mod, { reps: now.reps, r: now.r || null, time: now.time || null, max: !!now.max, perSide: !!now.perSide });
+    if (itemSets(b, now) !== itemSets(b, it)) mod.sets = itemSets(b, now);
+    if (now.w && mod.ex && !P().loads[mod.load]?.spare) mod.w = now.w;
+    out.push({ k, tail, days, was: { ...was, n: itemSets(b, was) }, now: { ...now, n: itemSets(b, now) }, mod: Object.keys(mod).length ? mod : null });
+  }
+  return out;
 }
 export function itemSets(block, item) {
   return item.sets ?? block.rounds ?? 1;
 }
+// сколько раундов на самом деле в блоке после правок и сколько это минут EMOM
+export function blockSize(b) {
+  const rounds = Math.max(0, ...b.items.map(it => itemSets(b, it)));
+  return { rounds, minutes: rounds === b.rounds ? b.minutes || rounds * b.items.length : rounds * b.items.length };
+}
 // где используется вес: ключ → список дней
-let usageCache = null, usageFor = null;
+let usageCache = null, usageFor = null, usagePlan = null;
 export function usage() {
-  if (usageFor === P()) return usageCache;
+  const plan = store.db.state.plan;
+  if (usageFor === P() && usagePlan === plan) return usageCache;
   const u = {};
   for (const [dayId] of Object.entries(P().days)) {
     for (const b of dayBlocks(dayId)) for (const it of b.items || []) {
-      if (!it.load) continue;
+      if (!it.load || itemSets(b, it) === 0) continue;
       (u[it.load] ||= new Set()).add(dayId);
     }
   }
   usageCache = Object.fromEntries(Object.entries(u).map(([k, v]) => [k, [...v]]));
-  usageFor = P();
+  usageFor = P(); usagePlan = plan;
   return usageCache;
 }
 const DAY_SHORT = { TUE: 'Вт', WED: 'Ср', STRETCH: 'Растяжка', W1D1: 'W1 Пн', W1D3: 'W1 Чт', W1D4: 'W1 Пт', W2D1: 'W2 Пн', W2D3: 'W2 Чт', W2D4: 'W2 Пт' };
@@ -108,7 +210,7 @@ export function loadTitle(key) {
   const L = P().loads[key];
   if (L.label) return L.label;
   const ex = P().exercises[L.ex];
-  const name = ex?.name || key;
+  const name = (ex?.name || key) + (L.own && L.gear && P().exercises[L.ex]?.gear !== L.gear ? ` · ${GEARS[L.gear].name.toLowerCase()}` : '');
   // если одно упражнение с разными весами в разные дни — добавить день
   const twins = Object.entries(P().loads).filter(([k, l]) => l.ex === L.ex && k !== key);
   if (twins.length && usage()[key]) return `${name} · ${usage()[key].map(dayShort).join(', ')}`;
@@ -204,17 +306,20 @@ function manualText(key, dir) {
   return dir > 0 ? 'пояс: +1–1,5 кг' : 'пояс: −1–1,5 кг';
 }
 // короткая цель для прибавки
-export function goalText(key) {
+export function goalText(key, it = {}, n = null) {
   const L = P().loads[key];
   const r = L?.rule;
   if (!r) return '';
   if (r.type === 'cap') return 'Потолок веса — растёт только качество.';
-  if (r.type === 'pullups') return 'Для прибавки: 4 × 5 при RPE ≤8, две тренировки подряд.';
+  if (r.type === 'pullups') return n && n < 4 ? `Для прибавки: ${n} × 5 при RPE ≤8, две тренировки подряд.` : 'Для прибавки: 4 × 5 при RPE ≤8, две тренировки подряд.';
   if (r.type === 'quiet') return '';
-  const rr = ruleFor(key);
+  let rr = ruleFor(key);
+  const top = it.time || it.r?.[1];
+  if (top && (rr.top || (it.mod?.reps && !rr.sum && rr.minEach))) rr = { ...rr, minEach: top };
+  if (rr.sum && n && n < 4) rr = { ...rr, sum: Math.ceil(rr.sum * n / 4) };
   const parts = [];
   if (rr.sum) parts.push(`сумма ≥${rr.sum}`);
-  if (rr.minEach) parts.push(rr.sum ? `каждый ≥${rr.minEach}` : `все подходы по ${rr.minEach}+`);
+  if (rr.minEach) parts.push(rr.sum ? `каждый ≥${rr.minEach}` : it.time ? `все подходы по ${rr.minEach} с` : `все подходы по ${rr.minEach}+`);
   else if (rr.allDone) parts.push('все подходы');
   if (rr.rpeMax) parts.push(`RPE ≤${fmtNum(rr.rpeMax)}`);
   if (rr.quietSignal) parts.push('шея спокойна 2 недели');
@@ -298,6 +403,9 @@ function ruleFor(key) {
 function checkEntry(r, e) {
   const st = entryStats(e);
   const why = [];
+  // правило привязано к дозе: изменили повторы или число подходов — порог пересчитывается
+  if (e.top && (r.top || (e.edited && !r.sum && r.minEach))) r = { ...r, minEach: e.top };
+  if (r.sum && st.planned < 4) r = { ...r, sum: Math.ceil(r.sum * st.planned / 4) };
   if (r.allDone && st.done < st.planned) why.push(`сделано ${st.done} из ${st.planned}`);
   if (r.minEach && st.min < r.minEach) why.push(`есть подход меньше ${r.minEach}`);
   if (r.sum && st.sum < r.sum) why.push(`сумма ${st.sum} < ${r.sum}`);
@@ -438,7 +546,8 @@ function evalPullups(key, cur) {
     const st = entryStats(x.e);
     const ok = st.done >= 4 && st.min >= 5 && st.hasRpe && st.rpeMax <= 8;
     const why = [];
-    if (st.done < 4) why.push(`сделано ${st.done} из 4`);
+    const need = Math.min(4, st.planned);
+    if (st.done < need) why.push(`сделано ${st.done} из ${need}`);
     if (st.min < 5) why.push('не все по 5');
     if (!st.hasRpe) why.push('не указан RPE'); else if (st.rpeMax > 8) why.push(`RPE ${fmtNum(st.rpeMax)} > 8`);
     const late = x.e.sets.slice(2, 4).some(s => s.done && (num(s.r) ?? 0) < 5) || x.e.sets.slice(2, 4).some(s => !s.done);

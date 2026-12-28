@@ -4,6 +4,7 @@ import { esc, md, fmtDate, todayStr, addDays, weekdayFull, fmtDur, fmtNum, num, 
 import {
   P, settings, dayBlocks, sessionBlocks, queue, stepSlot, sameSlot, slotBefore, slotSession, slotHref, weekDays, weekType, isIntro, sessionWeek, entryDetail, loadOptions, itemSets, usage, dayShort, loadTitle, loadDisplay, loadValue, prefillWeight,
   evaluate, pendingDecisions, entriesFor, entrySummary, activeIssueSteps, measureStatus, sessionsSorted,
+  GEARS, loadGear, formLoad, blockSize, planDiff, slotKeys, sessionMods,
   fmtLoadVal, gearOptions, gearStr, parseGear, isManual, goalText, entryStats,
 } from './rules.js';
 
@@ -78,7 +79,7 @@ export function viewToday() {
       <div class="hero-top"><div><div class="eyebrow">Следующая по очереди · обычно ${DAY_USUAL[day.dow] || ''}${day.video ? ' · видео Pat Damiano' : ''}</div>
       <h2>${esc(day.title)}</h2><div class="muted">${esc(day.dur)}</div></div>
       ${state === 'done' ? '<span class="tag ok">✓ сделано</span>' : ''}</div>
-      <ol class="hero-blocks">${blocks.map(b => `<li><span>${esc(b.title)}</span>${b.items ? `<span class="muted"> · ${b.items.map(i => esc(exName(i.ex))).filter((x, i, arr) => arr.indexOf(x) === i).slice(0, 4).join(', ')}${b.items.length > 4 ? '…' : ''}</span>` : ''}</li>`).join('')}</ol>
+      <ol class="hero-blocks">${blocks.map(b => `<li><span>${esc(b.title)}</span>${b.items ? `<span class="muted"> · ${b.items.filter(i => i.sets !== 0).map(i => esc(exName(i.ex))).filter((x, i, arr) => arr.indexOf(x) === i).slice(0, 4).join(', ')}${b.items.length > 4 ? '…' : ''}</span>` : ''}</li>`).join('')}</ol>
       <a class="btn primary big block" href="${slotHref(q)}">${state === 'new' ? 'Начать тренировку' : state === 'live' ? 'Продолжить тренировку' : 'Открыть запись'}</a>
       <div class="row gap wrap mt"><button class="btn ghost sm" data-act="qskip">Пропустить →</button>${stepSlot(q, -1) ? '<button class="btn ghost sm" data-act="qback">← Вернуть предыдущую</button>' : ''}</div>
     </div>`;
@@ -147,6 +148,7 @@ export function viewWorkout(session) {
   const slot = session.week && !day.free ? { week: session.week, dayId: session.dayId } : null;
   const elapsed = session.startedAt ? fmtDur((session.endedAt ? new Date(session.endedAt) : new Date()) - new Date(session.startedAt)) : null;
   const pr = sessionProgress(session);
+  const canSave = session.completed && sessionsSorted().filter(x => x.dayId === session.dayId).pop()?.id === session.id && planDiff(session).length;
 
   const body = blocks.map(b => renderBlock(session, b, intro)).join('');
   return `<div class="page workout">
@@ -168,8 +170,8 @@ export function viewWorkout(session) {
     <div class="card">
       <label class="lbl">Заметка к тренировке</label>
       <textarea class="inp" rows="2" data-snote placeholder="самочувствие, что заметил">${esc(session.note || '')}</textarea>
-      <div class="row gap mt">
-        ${session.completed ? `<span class="tag ok">✓ завершена${session.endedAt ? ' ' + new Date(session.endedAt).toLocaleTimeString('ru', { hour: '2-digit', minute: '2-digit' }) : ''}</span><button class="btn ghost" data-act="reopen">Открыть снова</button>` : `<button class="btn primary big grow" data-act="finish">Завершить ${day.free ? 'растяжку' : 'тренировку'}</button>`}
+      <div class="row gap wrap mt">
+        ${session.completed ? `<span class="tag ok">✓ завершена${session.endedAt ? ' ' + new Date(session.endedAt).toLocaleTimeString('ru', { hour: '2-digit', minute: '2-digit' }) : ''}</span><button class="btn ghost" data-act="reopen">Открыть снова</button>${canSave ? `<button class="btn" data-act="askchanges">Сохранить изменения на будущее</button>` : ''}` : `<button class="btn primary big grow" data-act="finish">Завершить ${day.free ? 'растяжку' : 'тренировку'}</button>`}
         <button class="btn ghost danger" data-act="delsession">Удалить запись</button>
       </div>
     </div>
@@ -177,8 +179,9 @@ export function viewWorkout(session) {
 }
 
 function renderBlock(session, b, intro) {
+  const size = b.items && b.kind !== 'check' ? blockSize(b) : null;
   const head = `<div class="blk-head"><div><h3>${esc(b.title)}</h3>${b.sub ? `<div class="muted small">${esc(b.sub)}</div>` : ''}</div>
-    <div class="blk-tools">${b.rest ? `<span class="tag">отдых ${b.rest} с</span>` : ''}${(b.kind === 'emom' || b.kind === 'interval' || b.items?.some(x => x.segs)) ? `<button class="btn sm primary" data-act="blocktimer" data-b="${b.idx}">▶ ${b.kind === 'emom' ? `EMOM ${b.minutes} мин` : b.kind === 'interval' ? 'Интервалы' : 'Вести по таймеру'}</button>` : ''}</div></div>`;
+    <div class="blk-tools">${b.rest ? `<span class="tag">отдых ${b.rest} с</span>` : ''}${(b.kind === 'emom' || b.kind === 'interval' || b.items?.some(x => x.segs)) && (!size || size.rounds) ? `<button class="btn sm primary" data-act="blocktimer" data-b="${b.idx}">▶ ${b.kind === 'emom' ? `EMOM ${size.minutes} мин` : b.kind === 'interval' ? 'Интервалы' : 'Вести по таймеру'}</button>` : ''}</div></div>`;
   const note = b.note ? `<div class="note">${md(b.note)}</div>` : '';
 
   if (b.kind === 'note') return `<section class="card blk">${head}${note}</section>`;
@@ -210,7 +213,7 @@ function renderBlock(session, b, intro) {
 
   // какой подход следующий: по раундам, внутри раунда — по порядку упражнений
   let next = null;
-  const maxSets = Math.max(...b.items.map(it => itemSets(b, it)));
+  const maxSets = size.rounds;
   outer: for (let s = 0; s < maxSets; s++) {
     for (let i = 0; i < b.items.length; i++) {
       if (s >= itemSets(b, b.items[i])) continue;
@@ -221,10 +224,11 @@ function renderBlock(session, b, intro) {
   return `<section class="card blk" data-blk="${b.idx}">${head}${note}${items}</section>`;
 }
 
+const isChanged = (session, k) => planDiff(session).some(d => d.k === k);
 function weightControl(it, L, set, s, e, intro, prevE, today) {
   if (!L || L.kind === 'bw') return '<span class="s-w s-bw muted">свой вес</span>';
   const typed = set.w ?? '';
-  const cur = prefillWeight(it.load, intro);
+  const cur = it.w || prefillWeight(it.load, intro);
   if (L.kind === 'gear' || L.kind === 'ladder') {
     let opts = L.kind === 'gear' ? gearOptions() : loadOptions(it.load);
     const prevW = prevE?.e.sets?.[s]?.w || prevE?.e.sets?.find(x => x.w)?.w || '';
@@ -253,7 +257,9 @@ function renderItem(session, b, it, i, intro, next) {
   const sets = itemSets(b, it);
   const ev = L && !intro && !it.noGate ? evaluate(it.load) : null;
   const link = linkFor(it.ex);
-  const loadChip = L && L.kind !== 'bw' ? `<span class="chip strong">${esc(loadDisplay(it.load, intro))}</span>` : '';
+  const changed = !session.completed && isChanged(session, k);
+  if (!sets) return `<div class="item it-off"><span class="muted"><s>${esc(ex.name)}</s> — убрано</span> ${session.completed ? '' : `<button class="btn ghost sm" data-act="undoitem" data-k="${k}">Вернуть</button>`}</div>`;
+  const loadChip = L && L.kind !== 'bw' ? `<span class="chip strong">${esc(it.w || loadDisplay(it.load, intro))}</span>` : '';
   const prevE = it.load ? prevEntry(session, it.load) : null;
   let rows = '';
   for (let s = 0; s < sets; s++) {
@@ -273,6 +279,7 @@ function renderItem(session, b, it, i, intro, next) {
       <input class="inp s-r" data-f="r" inputmode="decimal" value="${esc(set.r ?? '')}" placeholder="${esc(repPh)}" autocomplete="off">
       <select class="inp s-rpe ${rpeVal ? (autoRpe ? 'auto' : '') : 'empty'}" data-f="rpe"><option value="">${esc(rpePh)}</option>${RPE_OPTS.map(o => `<option value="${o}" ${o === rpeVal ? 'selected' : ''}>${fmtNum(o)}</option>`).join('')}</select>
       <button class="s-ok" data-done aria-label="Подход сделан">✓</button>
+      <button class="s-del" data-act="delset" title="Удалить подход" aria-label="Удалить подход ${s + 1}">×</button>
     </div>`;
   }
   const prevLine = prevE ? `<div class="prev-line">Прошлый раз · ${fmtDate(prevE.s.date)}${prevE.s.dayId !== session.dayId ? ` (${dayShort(prevE.s.dayId)})` : ''}: <b>${esc(entryDetail(it.load, prevE.e))}</b></div>` : '';
@@ -280,43 +287,104 @@ function renderItem(session, b, it, i, intro, next) {
   if (L?.rule && !it.noGate) {
     if (intro) goal = '<div class="goal muted">Вводная неделя — в счёт прибавки не идёт.</div>';
     else {
-      const gt = goalText(it.load);
+      const gt = goalText(it.load, it, sets);
       const st = ev && ev.status === 'wait' && ev.detail ? ` <span class="muted">· ${esc(ev.detail)}</span>` : '';
       if (gt) goal = `<div class="goal">${esc(gt)}${st}</div>`;
     }
-  } else if (it.swappedFrom) goal = `<div class="goal muted">Замена на эту тренировку вместо ${esc(exName(it.swappedFrom))}. В счёт прибавки не идёт.</div>`;
+  } else if (it.swappedFrom) goal = `<div class="goal muted">${it.mod?.plan ? 'Сохранённая замена' : 'Замена на эту тренировку'} вместо ${esc(exName(it.swappedFrom))}.${L?.rule ? ' В счёт прибавки не идёт.' : ''}</div>`;
   else if (it.noGate) goal = '<div class="goal muted">Прибавка по этому упражнению — только по вторнику.</div>';
   return `<div class="item" id="it-${k}">
     <div class="it-head">
       ${it.label ? `<span class="lbl-tag">${esc(it.label)}</span>` : ''}
       <div class="it-name"><a href="#/exercise/${it.ex}${it.load ? `/${it.load}` : ''}">${esc(ex.name)}</a>${it.side ? ` <span class="muted">· ${esc(it.side)}</span>` : ''}
         <div class="it-meta">${loadChip}<span class="chip">${esc(it.reps || '')}</span>${it.perSide ? '<span class="muted small">повторы — на сторону</span>' : ''}</div></div>
-      <div class="it-links">${link ? `<a class="btn sm ghost" href="${esc(link)}" target="_blank" rel="noopener">↗ пример</a>` : ''}<button class="btn sm ghost" data-act="tech" data-k="${k}">техника</button><button class="btn sm ghost" data-act="swap" data-k="${k}">заменить</button></div>
+      <div class="it-links">${link ? `<a class="btn sm ghost" href="${esc(link)}" target="_blank" rel="noopener">↗ пример</a>` : `<a class="btn sm ghost" href="${ytSearch(it.ex)}" target="_blank" rel="noopener">↗ видео</a>`}<button class="btn sm ghost" data-act="tech" data-k="${k}">техника</button><button class="btn sm ghost" data-act="swap" data-k="${k}">заменить</button></div>
     </div>
-    <div class="it-tech" hidden>${techHtml(ex)}${L?.rule?.text ? `<div class="rule"><b>Правило прибавки:</b> ${md(L.rule.text)}</div>` : ''}</div>
+    <div class="it-tech" hidden>${techHtml(ex) || '<p class="muted">Описания пока нет. Попроси Claude добавить технику — появится здесь.</p>'}${L?.rule?.text ? `<div class="rule"><b>Правило прибавки:</b> ${md(L.rule.text)}</div>` : ''}</div>
     ${prevLine}${goal}
     ${decisionBanner(it.load, ev)}
-    <div class="sets"><div class="set set-h"><span class="s-n">#</span><span class="s-w">${L && L.kind !== 'bw' ? 'вес' : ''}</span><span class="s-r">${it.time ? 'сек' : 'повт'}</span><span class="s-rpe">RPE</span><span></span></div>${rows}</div>
+    <div class="sets"><div class="set set-h"><span class="s-n">#</span><span class="s-w">${L && L.kind !== 'bw' ? 'вес' : ''}</span><span class="s-r">${it.time ? 'сек' : 'повт'}</span><span class="s-rpe">RPE</span><span></span><span></span></div>${rows}</div>
+    ${session.completed ? '' : `<div class="it-foot"><button class="btn ghost sm" data-act="addset" data-k="${k}">+ подход</button><button class="btn ghost sm" data-act="delitem" data-k="${k}">Убрать упражнение</button>${changed ? `<button class="btn ghost sm" data-act="undoitem" data-k="${k}">↺ Как в программе</button>` : ''}</div>`}
   </div>`;
 }
 
-// окно замены: всё из базы с весом и последней записью + своё упражнение
+// ---------- замена и правка упражнения ----------
+const itemAt = (session, k) => { const [, bi, ii] = /^b(\d+)i(\d+)$/.exec(k); const b = sessionBlocks(session)[+bi]; return { b, it: b.items[+ii] }; };
+const grpOf = id => P().exercises[id]?.grp || '';
+// шаг 1: база с историей + упражнения, которых ещё не было, + своё название
 export function swapHtml(session, k) {
-  const p = P(), u = usage();
-  const [, bi, ii] = /^b(\d+)i(\d+)$/.exec(k);
-  const it = sessionBlocks(session)[+bi].items[+ii];
-  const rows = Object.keys(p.loads).filter(key => key !== it.load && (u[key] || p.loads[key].spare || entriesFor(key).length) && p.loads[key].ex)
-    .map(key => ({ key, title: loadTitle(key), last: entriesFor(key).pop() }))
-    .sort((a, b) => a.title.localeCompare(b.title))
-    .map(x => `<button class="ex-row pick" data-act="pickswap" data-k="${k}" data-key="${x.key}"><div class="ex-n">${esc(x.title)}<div class="muted small">${x.last ? `${fmtDate(x.last.s.date)}: ${esc(entryDetail(x.key, x.last.e))}` : 'записей пока нет'}</div></div>
-      <div class="ex-w">${p.loads[x.key].kind === 'bw' || loadValue(x.key) === null ? '' : esc(loadDisplay(x.key))}</div></button>`).join('');
-  return `<h2>Заменить ${esc(exName(it.ex))}</h2><p class="muted small">Только на эту тренировку. История и вес подтянутся из базы.</p>
-    ${it.swappedFrom ? `<button class="btn block" data-act="unswap" data-k="${k}">← Вернуть ${esc(exName(it.swappedFrom))}</button>` : ''}
-    <input class="inp search mt" id="swapsearch" placeholder="поиск по названию">
-    <div class="card list swaplist" id="swaplist">${rows}</div>
-    <label class="lbl">Нет в списке — впиши своё, оно сохранится в базе</label>
-    <div class="row gap"><input class="inp grow" id="swapown" placeholder="название упражнения"><button class="btn primary" data-act="ownswap" data-k="${k}">Добавить</button></div>
+  const p = P(), u = usage(), { it } = itemAt(session, k);
+  const mine = grpOf(it.ex).split(', ').filter(Boolean);
+  const row = (o) => ({ ...o, near: mine.some(g => grpOf(o.ex).split(', ').includes(g)), q: [o.title, grpOf(o.ex), ...(p.exercises[o.ex]?.alias || []), GEARS[o.gear]?.name || ''].join(' ').toLowerCase() });
+  const loads = Object.keys(p.loads).filter(key => key !== it.load && p.loads[key].ex && !p.exercises[p.loads[key].ex]?.old && (u[key] || p.loads[key].spare || entriesFor(key).length))
+    .map(key => row({ key, ex: p.loads[key].ex, gear: loadGear(key), title: loadTitle(key), last: entriesFor(key).pop() }));
+  const have = new Set(Object.values(p.loads).map(l => l.ex));
+  const lib = Object.keys(p.exercises).filter(id => p.exercises[id].lib && !have.has(id)).map(id => row({ ex: id, gear: p.exercises[id].gear, title: p.exercises[id].name }));
+  const rows = [...loads, ...lib].sort((a, b) => (b.near - a.near) || (!!b.last - !!a.last) || a.title.localeCompare(b.title));
+  const html = r => `<button class="ex-row pick" data-act="swappick" data-k="${k}" ${r.key ? `data-key="${r.key}"` : `data-ex="${r.ex}"`} data-q="${esc(r.q)}"><div class="ex-n">${esc(r.title)}<div class="muted small">${esc([GEARS[r.gear]?.name, grpOf(r.ex)].filter(Boolean).join(' · '))}${r.last ? `<br>${fmtDate(r.last.s.date)}: ${esc(entryDetail(r.key, r.last.e))}` : ''}</div></div><div class="ex-w">›</div></button>`;
+  const near = rows.filter(r => r.near), rest = rows.filter(r => !r.near);
+  return `<h2>Заменить ${esc(exName(it.ex))}</h2>
+    <button class="btn ghost block" data-act="swapedit" data-k="${k}">Оставить, поменять вес или повторы</button>
+    <input class="inp search mt" id="swapsearch" placeholder="название или мышца: бицепс, спина…" autocomplete="off">
+    <div class="card list swaplist" id="swaplist">${near.length ? `<div class="grp pad-x">Те же мышцы</div>${near.map(html).join('')}<div class="grp pad-x">Остальные</div>` : ''}${rest.map(html).join('')}
+      <button class="ex-row pick" id="swapown" data-act="swapown" data-k="${k}" hidden><div class="ex-n">＋ Добавить «<span></span>»<div class="muted small">своё упражнение, сохранится в базе</div></div><div class="ex-w">›</div></button></div>
     <button class="btn ghost block" data-act="closemodal">Отмена</button>`;
+}
+// шаг 2: снаряд, вес, повторы, подходы. f — черновик формы
+export function swapFormHtml(session, f) {
+  const p = P(), { it } = itemAt(session, f.k);
+  const orig = it.base?.ex || it.ex;
+  const name = f.name || (f.key ? loadTitle(f.key) : exName(f.ex));
+  const same = !f.name && f.ex === it.ex;
+  const L = formLoad(f);
+  const last = f.key ? entriesFor(f.key).pop() : null;
+  let w;
+  if (L.kind === 'num') w = `<div class="row gap"><input class="inp sm" name="w" inputmode="decimal" value="${esc(String(f.w || '').replace(/\s*кг$/, ''))}" placeholder="кг"><span class="muted">кг${f.gear === 'db' ? ' на руку' : ''}</span></div>`;
+  else if (L.kind === 'ladder' || L.kind === 'gear' || L.kind === 'bw') {
+    const opts = L.kind === 'ladder' ? [...(L.options || []), ...L.ladder.filter(x => !(L.options || []).includes(x))] : [...gearOptions()];
+    if (f.w && !opts.includes(f.w)) opts.unshift(f.w);
+    if (L.kind !== 'ladder') opts.push('пояс…');
+    w = `<select class="inp" name="w">${L.kind === 'ladder' && !f.w ? '<option value="">выбери</option>' : ''}${opts.map(o => `<option ${o === f.w ? 'selected' : ''}>${esc(o)}</option>`).join('')}</select>`;
+  } else w = `<input class="inp" name="w" value="${esc(f.w || '')}" placeholder="${esc(L.range || (f.gear === 'band' ? 'какая лента' : 'вес, высота ног — если нужно'))}">`;
+  const units = { reps: 'повторы', sec: 'секунды', max: 'MAX' };
+  return `<form id="swapform"><h2>${esc(name)}</h2>
+    <p class="muted small">${same ? 'Меняется только доза и снаряд.' : `Вместо ${esc(exName(orig))}.`}${last ? ` Прошлый раз · ${fmtDate(last.s.date)}: <b>${esc(entryDetail(f.key, last.e))}</b>` : ''}</p>
+    <div class="lbl mt">Снаряд</div>
+    <div class="chips">${Object.entries(GEARS).map(([g, x]) => `<button type="button" class="chip pickchip ${g === f.gear ? 'strong' : ''}" data-act="swapgear" data-gear="${g}">${x.name}</button>`).join('')}</div>
+    <div class="lbl mt">Вес</div>${w}
+    <div class="lbl mt">Сколько в подходе</div>
+    <div class="row gap wrap"><div class="chips">${Object.entries(units).map(([u, t]) => `<button type="button" class="chip pickchip ${u === f.unit ? 'strong' : ''}" data-act="swapunit" data-unit="${u}">${t}</button>`).join('')}</div>
+      ${f.unit === 'max' ? '<span class="muted small">до RPE 8–8,5</span>' : `<input class="inp sm" name="reps" value="${esc(f.reps)}" placeholder="${f.unit === 'sec' ? '30' : '8–12'}" inputmode="${f.unit === 'sec' ? 'numeric' : 'text'}" autocomplete="off">`}</div>
+    <label class="toggle"><input type="checkbox" name="side" ${f.side ? 'checked' : ''}><span>на каждую сторону</span></label>
+    <div class="lbl mt">Подходов</div>
+    <div class="row gap"><button type="button" class="btn sm" data-act="swapsets" data-d="-1" aria-label="Меньше">−</button><b class="setsn">${f.sets}</b><button type="button" class="btn sm" data-act="swapsets" data-d="1" aria-label="Больше">+</button></div>
+    ${!f.name && p.exercises[f.ex]?.tech ? `<details class="mt"><summary>Техника</summary>${techHtml(p.exercises[f.ex])}<a class="link small" href="${ytSearch(f.ex)}" target="_blank" rel="noopener">↗ видео на YouTube</a></details>` : f.name ? '<p class="muted small mt">Для своего упражнения готовой техники нет — в карточке будет поиск видео. Описание добавит Claude, если попросить.</p>' : ''}
+    <div class="row gap mt"><button class="btn primary grow">${same ? 'Применить' : 'Заменить'}</button><button type="button" class="btn ghost" data-act="${same ? 'closemodal' : 'swap'}" data-k="${f.k}">${same ? 'Отмена' : '← К списку'}</button></div>
+    <p class="muted small">Сохранить ли это на будущее — спрошу в конце тренировки.</p></form>`;
+}
+// ---------- изменения против программы: вопрос в конце тренировки ----------
+const dose = x => `${x.n} × ${x.reps || (x.time ? x.time + ' с' : '')}`;
+const setsWord = n => (n % 10 === 1 && n % 100 !== 11 ? 'подход' : n % 10 >= 2 && n % 10 <= 4 && (n % 100 < 10 || n % 100 > 20) ? 'подхода' : 'подходов');
+export function diffText(d) {
+  const nm = x => (x.load && P().loads[x.load]?.own ? loadTitle(x.load) : exName(x.ex));
+  const a = esc(nm(d.was)), b = esc(nm(d.now));
+  if (!d.now.n) return `<b>${a}</b> — убрать`;
+  if (!d.was.n) return `<b>${b}</b> — вернуть, ${esc(dose(d.now))}`;
+  if (d.was.ex !== d.now.ex || d.was.load !== d.now.load) return `<b>${a} → ${b}</b><br><span class="muted small">${esc(dose(d.now))}</span>`;
+  const parts = [];
+  if (d.was.n !== d.now.n) parts.push(`${d.was.n} → ${d.now.n} ${setsWord(d.now.n)}`);
+  if (d.was.reps !== d.now.reps || !!d.was.perSide !== !!d.now.perSide) parts.push(`${esc(d.was.reps || '')} → ${esc(d.now.reps || '')}${d.now.perSide && !d.was.perSide ? ' на сторону' : ''}`);
+  return `<b>${b}</b>: ${parts.join(', ')}`;
+}
+export function changesHtml(session, diffs, after = false) {
+  const names = ds => ds.map(dayShort).join(' и ');
+  return `<h2>Сохранить изменения на будущее?</h2>
+    <p class="muted small">Отмеченное станет программой для следующих тренировок. Вернуть исходное можно в разделе «Программа».</p>
+    <div class="difflist">${diffs.map((d, i) => `<div class="diff"><label class="toggle"><input type="checkbox" data-diff="${i}" checked><span>${diffText(d)}</span></label>
+      ${d.days.length > 1 ? `<select class="inp" data-diffdays="${i}"><option value="all">везде, где этот блок: ${esc(d.days.map(dayShort).join(', '))}</option><option value="one">только ${esc(dayShort(session.dayId))}</option></select>` : `<div class="muted small diffday">${esc(names(d.days))}</div>`}</div>`).join('')}</div>
+    <button class="btn primary big block" data-act="${after ? 'savechanges' : 'finishsave'}">${after ? 'Сохранить отмеченное' : 'Сохранить отмеченное и завершить'}</button>
+    <button class="btn block" data-act="${after ? 'closemodal' : 'finishonce'}">${after ? 'Не сохранять' : 'Нет, это только на сегодня'}</button>
+    ${after ? '' : '<button class="btn ghost block" data-act="closemodal">← Назад к тренировке</button>'}`;
 }
 
 // ---------- ПРОГРАММА ----------
@@ -325,14 +393,15 @@ export function viewProgram(tab = '1') {
   const ids = tab === '2' ? ['W2D1', 'TUE', 'WED', 'W2D3', 'W2D4'] : ['W1D1', 'TUE', 'WED', 'W1D3', 'W1D4'];
   const dow = { W1D1: 'Пн', W2D1: 'Пн', TUE: 'Вт', WED: 'Ср', W1D3: 'Чт', W2D3: 'Чт', W1D4: 'Пт', W2D4: 'Пт' };
   const days = ids.filter(id => p.days[id]).map(id => {
-    const d = p.days[id];
+    const d = p.days[id], slots = slotKeys(id);
     const blocks = dayBlocks(id).map(b => {
       if (b.kind === 'note') return `<div class="pb"><div class="pb-t">${esc(b.title)}</div><div class="muted small">${md(b.note)}</div></div>`;
-      const rows = (b.items || []).map(it => {
+      const rows = (b.items || []).map((it, i) => {
+        const back = it.mod ? `<div class="small muted">изменено${it.swappedFrom ? `, было: ${esc(exName(it.swappedFrom))}` : ''} · <button class="linkbtn" data-act="planback" data-slot="${esc(slots[`b${b.idx}i${i}`])}">вернуть</button></div>` : '';
         const L = it.load ? P().loads[it.load] : null;
         const sets = b.kind === 'check' ? '' : itemSets(b, it);
-        return `<tr><td>${it.label ? `<span class="lbl-tag">${esc(it.label)}</span> ` : ''}<a href="#/exercise/${it.ex}${it.load ? '/' + it.load : ''}">${esc(exName(it.ex))}</a>${it.side ? ` · ${esc(it.side)}` : ''}</td>
-          <td class="muted">${b.kind === 'check' ? esc(it.dose) : `${sets} × ${esc(it.reps || '')}`}</td><td>${L && L.kind !== 'bw' ? esc(loadDisplay(it.load)) : ''}</td></tr>`;
+        return `<tr><td>${it.label ? `<span class="lbl-tag">${esc(it.label)}</span> ` : ''}<a href="#/exercise/${it.ex}${it.load ? '/' + it.load : ''}">${esc(exName(it.ex))}</a>${it.side ? ` · ${esc(it.side)}` : ''}${back}</td>
+          <td class="muted">${b.kind === 'check' ? esc(it.dose) : sets === 0 ? 'убрано' : `${sets} × ${esc(it.reps || '')}`}</td><td>${L && L.kind !== 'bw' ? esc(loadDisplay(it.load)) : ''}</td></tr>`;
       }).join('');
       return `<div class="pb"><div class="pb-t">${esc(b.title)}${b.sub ? ` <span class="muted small">· ${esc(b.sub)}</span>` : ''}${b.rest ? ` <span class="tag">отдых ${b.rest} с</span>` : ''}</div>
         ${b.load ? `<div class="small">${esc(loadDisplay(b.load))}</div>` : ''}
@@ -364,14 +433,17 @@ export function viewExercises() {
     return `<a class="ex-row" href="#/exercise/${L.ex || ''}/${k}"><div class="ex-n">${esc(loadTitle(k))}<div class="muted small">${u[k].map(dayShort).join(' · ')}</div></div>
       <div class="ex-w">${L.kind === 'bw' ? '<span class="muted">BW</span>' : esc(loadDisplay(k))}</div><div class="ex-b">${badge}</div></a>`;
   }).join('');
-  const spare = Object.keys(p.loads).filter(k => !u[k] && p.loads[k].spare).map(k => `<a class="ex-row" href="#/exercise/${p.loads[k].ex}/${k}"><div class="ex-n">${esc(loadTitle(k))}</div><div class="ex-w">${esc(loadDisplay(k))}</div><div></div></a>`).join('');
-  const other = Object.entries(p.exercises).filter(([id, e]) => !e.old && !Object.values(p.loads).some(l => l.ex === id))
+  const spare = Object.keys(p.loads).filter(k => !u[k] && p.loads[k].ex && !p.exercises[p.loads[k].ex]?.old).map(k => `<a class="ex-row" href="#/exercise/${p.loads[k].ex}/${k}"><div class="ex-n">${esc(loadTitle(k))}</div><div class="ex-w">${esc(loadDisplay(k))}</div><div></div></a>`).join('');
+  const lib = Object.entries(p.exercises).filter(([id, e]) => e.lib && !Object.values(p.loads).some(l => l.ex === id)).sort((a, b) => a[1].grp.localeCompare(b[1].grp))
+    .map(([id, e]) => `<a class="ex-row" href="#/exercise/${id}"><div class="ex-n">${esc(e.name)}<div class="muted small">${esc(e.grp)}</div></div><div class="ex-w muted small">${esc(e.equip)}</div><div></div></a>`).join('');
+  const other = Object.entries(p.exercises).filter(([id, e]) => !e.old && !e.lib && !Object.values(p.loads).some(l => l.ex === id))
     .map(([id, e]) => `<a class="ex-row" href="#/exercise/${id}"><div class="ex-n">${esc(e.name)}</div><div class="ex-w muted small">${esc(e.equip)}</div><div></div></a>`).join('');
   return `<div class="page"><h1>Упражнения и веса</h1>
     <input class="inp search" id="exsearch" placeholder="поиск по названию">
     <div class="card list" id="exlist">${rows}</div>
-    ${spare ? `<h3>Для замен</h3><div class="card list">${spare}</div>` : ''}
-    <h3>Подготовка плеч и растяжка</h3><div class="card list">${other}</div></div>`;
+    ${spare ? `<h3>Сейчас не в программе</h3><div class="card list">${spare}</div>` : ''}
+    <h3>Подготовка плеч и растяжка</h3><div class="card list">${other}</div>
+    ${lib ? `<h3>База для замен — ещё не делал</h3><div class="card list">${lib}</div>` : ''}</div>`;
 }
 // график: сумма повторов за тренировку, подписи — вес, где он менялся
 function progressChart(key, entries) {
@@ -675,7 +747,7 @@ export function viewSettings() {
       <p class="small muted">Фото к замерам в эту выгрузку не входят: они лежат в закрытом репозитории, папка photos. Загрузка принимает либо полную выгрузку, либо файл программы (program.json).</p>
       <button class="btn ghost danger sm mt" data-act="reset">Стереть данные на этом устройстве</button>
     </section>
-    <p class="muted small center">Версия приложения: 6 · 26 дек</p>
+    <p class="muted small center">Версия приложения: 7 · 28 дек</p>
   </div>`;
 }
 

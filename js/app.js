@@ -1,7 +1,7 @@
 // Точка входа: маршруты, обработка нажатий, жизненный цикл тренировки
-import { store, load, saveCfg, onChange, sync, startAutoSync, hasRemote, putSession, deleteSession, setLoad, setIssue, setSettings, setLink, putMeasure, setProgram, replaceAll, resetLocal, moveSession, addCustom } from './store.js';
+import { store, load, saveCfg, onChange, sync, startAutoSync, hasRemote, putSession, deleteSession, setLoad, setIssue, setSettings, setLink, putMeasure, setProgram, replaceAll, resetLocal, moveSession, addCustom, setPlan } from './store.js';
 import { $, $$, esc, todayStr, addDays, num, fmtNum, normW, uid, debounce, toast, unlockAudio, beep, fmtDur } from './util.js';
-import { P, sessionBlocks, queue, stepSlot, sameSlot, advance, isIntro, itemSets, evaluate, loadDisplay, loadValue, prefillWeight, stepValue, loadTitle, parseGear, gearStr, isManual, entriesFor, sessionsSorted } from './rules.js';
+import { P, sessionBlocks, queue, stepSlot, sameSlot, advance, isIntro, itemSets, evaluate, loadDisplay, loadValue, prefillWeight, stepValue, loadTitle, parseGear, gearStr, isManual, entriesFor, sessionsSorted, sessionMods, planMods, loadOptions, planDiff, plannedSets, formLoad, loadGear, blockSize } from './rules.js';
 import * as V from './views.js';
 import { addPhoto, savePhotos, forget, hydrate } from './photos.js';
 import { startRest, stopRest, openBlockTimer, keepAwake } from './timer.js';
@@ -107,7 +107,7 @@ function getSession(id) {
   const [date, dayId, wk] = id.split('_');
   const free = !!P().days[dayId]?.free;
   const week = wk ? Number(wk) : free ? queue().week : 0;
-  draft = { id, date, dayId, week, layout: todayStr(), intro: !free && isIntro(week), swaps: {}, sleepShort: false, entries: {}, checks: {}, completed: false, cycle: P().cycle };
+  draft = { id, date, dayId, week, layout: todayStr(), intro: !free && isIntro(week), mods: planMods(dayId), sleepShort: false, entries: {}, checks: {}, completed: false, cycle: P().cycle };
   return draft;
 }
 function curSession() { return route.name === 'workout' ? getSession(route.args[0]) : null; }
@@ -124,11 +124,13 @@ function ensureEntry(s, k) {
   const b = blockOf(s, +m[1]), it = b.items[+m[2]];
   if (!s.entries[k]) {
     const n = itemSets(b, it);
-    const e = { ex: it.ex, load: it.load || null, planned: n, noGate: !!it.noGate, ...(it.swappedFrom ? { swappedFrom: it.swappedFrom } : {}), sets: Array.from({ length: n }, () => ({})) };
+    const e = { ex: it.ex, load: it.load || null, planned: plannedSets(s, k), noGate: !!it.noGate, ...(it.swappedFrom ? { swappedFrom: it.swappedFrom } : {}), sets: Array.from({ length: n }, () => ({})) };
     const L = it.load ? P().loads[it.load] : null;
     if (L?.kind === 'gear' && L.mods) e.mod = loadValue(it.load)?.mod || 0; // стадия темпа на момент записи
     s.entries[k] = e;
+    markDose(s, k);
   }
+  while (s.entries[k].sets.length < itemSets(b, it)) s.entries[k].sets.push({});
   return { e: s.entries[k], b, it };
 }
 // значение поля; пустое — берём серую подсказку (прошлый раз / текущий вес), если она настоящая
@@ -194,15 +196,144 @@ function propagate(k, si, { w, r, rpe }) {
     if (rpe && (p.classList.contains('empty') || p.classList.contains('auto'))) { p.value = rpe; p.classList.remove('empty'); p.classList.add('auto'); }
   });
 }
-// замена упражнения на одну тренировку
-function doSwap(k, to) {
+// ---------- изменения состава в этой тренировке ----------
+let sw = null; // черновик формы замены
+const rawItem = (s, k) => { const it = itemOf(s, k).it; return it.base || it; };
+function itemOf(s, k) { const m = /^b(\d+)i(\d+)$/.exec(k); const b = blockOf(s, +m[1]); return { b, it: b.items[+m[2]] }; }
+function setMod(s, k, mod) {
+  s.mods = { ...sessionMods(s) }; delete s.swaps;
+  if (mod && Object.keys(mod).some(x => x !== 'plan')) s.mods[k] = mod; else delete s.mods[k];
+}
+const doneCount = (s, k) => (s.entries[k]?.sets || []).filter(x => x.done).length;
+const lastDone = (s, k) => (s.entries[k]?.sets || []).reduce((n, x, i) => (x.done ? i + 1 : n), 0);
+// привести число строк к n; сделанные подходы не пропадают
+function resize(s, k, n) {
+  const e = s.entries[k];
+  n = Math.max(n, lastDone(s, k));
+  if (e) e.sets.length > n ? e.sets.splice(n) : null;
+  return n;
+}
+function afterChange(s) { commit(s, true); rerenderKeepScroll(); refreshMarks(); }
+function changeSets(k, d, si = null) {
+  const s = curSession(), { b, it } = itemOf(s, k), n = itemSets(b, it);
+  const e = s.entries[k];
+  if (d < 0) {
+    if (e?.sets?.[si]?.done && !confirm(`Подход ${si + 1} уже отмечен. Удалить его?`)) return;
+    if (e && si < e.sets.length) e.sets.splice(si, 1);
+    if (n - 1 === 0) delete s.entries[k];
+  }
+  setMod(s, k, { ...sessionMods(s)[k], sets: n + d });
+  afterChange(s);
+}
+function removeItem(k) {
   const s = curSession();
-  const has = s.entries[k]?.sets?.some(x => x.done);
-  if (has && !confirm('В этом упражнении уже есть отмеченные подходы — они сотрутся. Заменить?')) return;
+  if (doneCount(s, k) && !confirm('Здесь есть отмеченные подходы — они сотрутся. Убрать упражнение?')) return;
   delete s.entries[k];
-  s.swaps = { ...(s.swaps || {}) };
-  if (to) s.swaps[k] = to; else delete s.swaps[k];
-  commit(s, true); closeModal(); rerenderKeepScroll();
+  setMod(s, k, { ...sessionMods(s)[k], sets: 0 });
+  afterChange(s);
+}
+// вернуть место к программе (с учётом того, что сохранено на будущее)
+function undoItem(k) {
+  const s = curSession(), was = itemOf(s, k).it, pm = planMods(s.dayId)[k];
+  const mods = { ...sessionMods(s) }; delete mods[k]; if (pm) mods[k] = pm;
+  const now = itemOf({ ...s, mods, swaps: null }, k);
+  if (now.it.ex !== was.ex || now.it.load !== was.load) {
+    if (doneCount(s, k) && !confirm('Отмеченные подходы этого упражнения сотрутся. Вернуть как в программе?')) return;
+    delete s.entries[k];
+    setMod(s, k, pm);
+  } else {
+    const want = itemSets(now.b, now.it), n = resize(s, k, want);
+    setMod(s, k, n === want ? pm : { ...pm, sets: n });
+    if (s.entries[k]) { delete s.entries[k].top; delete s.entries[k].edited; }
+  }
+  afterChange(s);
+}
+// ---------- форма замены ----------
+const lastW = key => entriesFor(key).pop()?.e.sets.find(x => x.done && x.w)?.w || '';
+function defWeight(f) {
+  const L = formLoad(f), intro = curSession().intro;
+  if (f.key && loadGear(f.key) === f.gear && L.kind !== 'bw') { const w = prefillWeight(f.key, intro) || lastW(f.key); if (w) return w; }
+  return L.kind === 'gear' || L.kind === 'bw' ? 'без веса' : '';
+}
+function openSwapForm(k, src) {
+  const s = curSession(), { b, it } = itemOf(s, k);
+  const f = { k, ...src };
+  if (!f.gear) f.gear = f.key ? loadGear(f.key) : P().exercises[f.ex]?.gear || 'bw';
+  f.unit = it.max ? 'max' : it.time ? 'sec' : 'reps';
+  f.reps = it.time ? String(it.time) : it.r ? (it.r[0] === it.r[1] ? String(it.r[0]) : it.r.join('–')) : '';
+  f.side = f.name || f.ex === it.ex ? !!it.perSide : !!P().exercises[f.ex]?.side;
+  f.sets = itemSets(b, it) || b.rounds || 1;
+  f.w = f.ex === it.ex && it.w ? it.w : defWeight(f);
+  sw = f; showModal(V.swapFormHtml(s, sw));
+}
+function readSwap() {
+  const F = $('#swapform'); if (!F) return;
+  sw.w = F.elements.w?.value.trim() || ''; if (sw.gear === 'db' && /^\d+([.,]\d+)?$/.test(sw.w)) sw.w += ' кг';
+  if (F.elements.reps) sw.reps = F.elements.reps.value.trim();
+  sw.side = F.elements.side.checked;
+}
+function repaintSwap() { const open = $('#swapform details')?.open; $('#modal .modal-card').innerHTML = V.swapFormHtml(curSession(), sw); if (open) $('#swapform details').open = true; }
+function applySwap() {
+  readSwap();
+  const s = curSession(), f = sw, { b, it } = itemOf(s, f.k), raw = rawItem(s, f.k);
+  // доза
+  let d;
+  if (f.unit === 'max') d = { reps: 'MAX (RPE 8–8,5)', max: true };
+  else {
+    const m = /^(\d+)(?:\s*[-–—]\s*(\d+))?$/.exec(f.reps);
+    if (!m || +m[1] < 1 || (m[2] && +m[2] < +m[1])) { $('#swapform [name="reps"]').focus(); toast(f.unit === 'sec' ? 'Впиши секунды, например 30' : 'Впиши повторы: 10 или 8–12'); return; }
+    if (f.unit === 'sec') d = { reps: `${+m[1]} с`, time: +m[1] };
+    else d = { reps: m[2] && m[2] !== m[1] ? `${+m[1]}–${+m[2]}` : String(+m[1]), r: [+m[1], +(m[2] || m[1])] };
+  }
+  d.perSide = f.side;
+  if (f.gear === 'kb' && !f.w || f.gear === 'db' && !num(normW(f.w))) { $('#swapform [name="w"]').focus(); toast('Укажи вес'); return; }
+  const sameDose = x => (f.unit === 'max' ? !!x.max : f.unit === 'sec' ? x.time === d.time : !x.time && !x.max && !!x.r && x.r[0] === d.r[0] && x.r[1] === d.r[1]) && !!x.perSide === f.side;
+  // вес и снаряд: родной вес упражнения или отдельный вариант с другим снарядом
+  const pair = /\d\s*\+\s*\d/.test(f.w), bare = !f.w || f.w === 'без веса';
+  let ex = f.ex, load = null;
+  const variant = (id, rec) => { const c = store.db.state.custom?.[id]; if (!c || !!c.pair !== pair && f.gear === 'kb' || c.gear !== f.gear) addCustom(id, { ...(c || rec), gear: f.gear, ...(f.gear === 'kb' ? { pair } : {}) }); return id; };
+  if (f.name) { ex = load = variant('c_' + uid(), { name: f.name }); }
+  else if (f.key && loadGear(f.key) === f.gear && (P().loads[f.key].kind !== 'bw' || bare)) { load = f.key; if (P().loads[load].own) variant(load, {}); }
+  else if (ex === it.ex && !it.load && bare && f.gear === (P().exercises[ex].gear || 'bw')) load = null;
+  else load = variant(`x_${ex}_${f.gear}`, { ex });
+  const swapped = ex !== it.ex || (load || null) !== (it.load || null);
+  if (swapped && doneCount(s, f.k) && !confirm('В этом упражнении уже есть отмеченные подходы — они сотрутся. Заменить?')) return;
+  const mod = {};
+  if (ex !== raw.ex || (load || null) !== (raw.load || null)) { mod.ex = ex; mod.load = load; }
+  const L = load ? P().loads[load] : null;
+  if (L && L.kind !== 'bw' && f.w && normW(f.w) !== normW(prefillWeight(load, s.intro))) {
+    if (L.spare) setLoad(load, L.kind === 'num' ? num(normW(f.w)) : L.kind === 'gear' ? parseGear(f.w) : f.w, 'выбран при замене');
+    else mod.w = f.w; // вес упражнения из программы меняют правила, здесь — только для этого места
+  }
+  if (!sameDose(raw)) Object.assign(mod, d);
+  if (swapped) delete s.entries[f.k];
+  const n = swapped ? f.sets : resize(s, f.k, f.sets);
+  if (n !== itemSets(b, raw)) mod.sets = n;
+  const old = sessionMods(s)[f.k];
+  if (old?.plan && !swapped) mod.plan = true;
+  setMod(s, f.k, mod);
+  if (s.entries[f.k]) markDose(s, f.k);
+  sw = null; closeModal(); afterChange(s);
+}
+// порог прибавки запоминается вместе с записью: доза могла быть своей
+function markDose(s, k) {
+  const { it } = itemOf(s, k), e = s.entries[k], top = it.time || it.r?.[1];
+  if (it.mod?.reps && top) e.edited = true; else delete e.edited;
+  if (top) e.top = top; else delete e.top;
+}
+// ---------- сохранить изменения на будущее ----------
+function saveChanges() {
+  const s = curSession(), diffs = planDiff(s), out = {};
+  $$('#modal [data-diff]').forEach(c => {
+    if (!c.checked) return;
+    const d = diffs[+c.dataset.diff], one = $(`#modal [data-diffdays="${c.dataset.diff}"]`)?.value === 'one';
+    (one ? [s.dayId] : d.days).forEach(day => { out[day + d.tail] = d.mod; });
+    // вес, с которым замену сделали сегодня, становится для неё текущим
+    const L = d.now.load && P().loads[d.now.load], w = L?.spare && s.entries[d.k]?.sets.filter(x => x.done && x.w).pop()?.w;
+    if (w && normW(w) !== normW(prefillWeight(d.now.load))) setLoad(d.now.load, L.kind === 'num' ? num(normW(w)) : L.kind === 'gear' ? parseGear(w) : L.kind === 'ladder' ? loadOptions(d.now.load).find(x => normW(x) === normW(w)) || w : w, 'с тренировки, где заменил');
+  });
+  if (Object.keys(out).length) setPlan(out);
+  return Object.keys(out).length;
 }
 
 // подсветка следующего подхода и счётчик
@@ -212,7 +343,7 @@ function refreshMarks() {
   $$('section.blk[data-blk]').forEach(sec => {
     sec.querySelectorAll('.set.next').forEach(x => x.classList.remove('next'));
     const b = blockOf(s, +sec.dataset.blk);
-    const maxSets = Math.max(...b.items.map(it => itemSets(b, it)));
+    const maxSets = blockSize(b).rounds;
     for (let si = 0; si < maxSets; si++) {
       for (let i = 0; i < b.items.length; i++) {
         if (si >= itemSets(b, b.items[i])) continue;
@@ -323,7 +454,9 @@ function bind() {
         const all = Object.values(s.entries), done = all.reduce((n, e) => n + e.sets.filter(x => x.done).length, 0);
         const planned = sessionBlocks(s).filter(b => b.items && b.kind !== 'check').reduce((n, b) => n + b.items.reduce((m, it) => m + itemSets(b, it), 0), 0);
         if (done < planned && !confirm(`Отмечено ${done} из ${planned} подходов. Завершить тренировку?`)) break;
-        finishWorkout(); break;
+        const diffs = planDiff(s);
+        if (diffs.length) showModal(V.changesHtml(s, diffs)); else finishWorkout();
+        break;
       }
       case 'reopen': s.completed = false; s.endedAt = null; commit(s, true); rerenderKeepScroll(); break;
       case 'delsession':
@@ -342,7 +475,7 @@ function bind() {
       }
       case 'blocktimer': {
         const b = blockOf(s, +a.dataset.b);
-        const names = b.items.map(it => { const wt = it.load && P().loads[it.load].kind !== 'bw' ? loadDisplay(it.load, s.intro) : ''; return `${P().exercises[it.ex].name}${it.side ? ' · ' + it.side : ''} — ${it.reps || it.dose}${wt ? ' · ' + wt : ''}`; });
+        const names = b.items.map(it => { if (b.kind !== 'check' && !itemSets(b, it)) return 'Отдых'; const wt = it.load && P().loads[it.load].kind !== 'bw' ? it.w || loadDisplay(it.load, s.intro) : ''; return `${P().exercises[it.ex].name}${it.side ? ' · ' + it.side : ''} — ${it.reps || it.dose}${wt ? ' · ' + wt : ''}`; });
         if (b.kind === 'check') {
           openBlockTimer(b, b.items.map(it => P().exercises[it.ex].name), b.title, () => {
             b.items.forEach((_, i) => { s.checks[`b${b.idx}i${i}`] = true; });
@@ -351,7 +484,8 @@ function bind() {
           commit(s);
           break;
         }
-        openBlockTimer(b, names, b.title);
+        const on = b.items.map((it, i) => i).filter(i => b.kind === 'emom' || itemSets(b, b.items[i]));
+        openBlockTimer({ ...b, ...blockSize(b), items: on.map(i => b.items[i]) }, on.map(i => names[i]), b.title);
         break;
       }
       case 'accept': acceptDecision(a.dataset.key, a); break;
@@ -364,17 +498,31 @@ function bind() {
       case 'qback': { const pr = stepSlot(queue(), -1); if (pr) { setSettings({ queue: pr }); rerenderKeepScroll(); } break; }
       case 'qset': setSettings({ queue: { week: s.week, dayId: s.dayId } }); toast('Очередь продолжится отсюда'); rerenderKeepScroll(); break;
       case 'swap': showModal(V.swapHtml(s, a.dataset.k)); break;
-      case 'pickswap': doSwap(a.dataset.k, { ex: P().loads[a.dataset.key].ex, load: a.dataset.key }); break;
-      case 'unswap': doSwap(a.dataset.k, null); break;
-      case 'ownswap': {
-        const name = $('#swapown').value.trim();
-        if (!name) { $('#swapown').focus(); break; }
-        const same = Object.keys(P().loads).find(k2 => P().exercises[P().loads[k2].ex]?.name.toLowerCase() === name.toLowerCase());
-        const id = same || 'c_' + uid();
-        if (!same) addCustom(id, name);
-        doSwap(a.dataset.k, { ex: P().loads[id].ex, load: id });
+      case 'swapedit': { const it = itemOf(s, a.dataset.k).it; openSwapForm(a.dataset.k, { key: it.load || null, ex: it.ex }); break; }
+      case 'swappick': openSwapForm(a.dataset.k, a.dataset.key ? { key: a.dataset.key, ex: P().loads[a.dataset.key].ex } : { ex: a.dataset.ex }); break;
+      case 'swapown': {
+        const name = $('#swapsearch').value.trim(), q = name.toLowerCase();
+        const same = Object.entries(P().exercises).find(([, x]) => !x.old && (x.name.toLowerCase() === q || x.alias?.includes(q)));
+        if (same) openSwapForm(a.dataset.k, { ex: same[0], key: Object.keys(P().loads).find(x => P().loads[x].ex === same[0]) });
+        else openSwapForm(a.dataset.k, { name, gear: itemOf(s, a.dataset.k).it.load ? loadGear(itemOf(s, a.dataset.k).it.load) : 'bw' });
         break;
       }
+      case 'swapgear': {
+        readSwap(); sw.gear = a.dataset.gear;
+        if (!sw.name && (!sw.key || loadGear(sw.key) !== sw.gear)) sw.key = Object.keys(P().loads).find(x => P().loads[x].ex === sw.ex && loadGear(x) === sw.gear) || null;
+        sw.w = defWeight(sw); repaintSwap(); break;
+      }
+      case 'swapunit': readSwap(); if (sw.unit !== a.dataset.unit) { sw.unit = a.dataset.unit; sw.reps = sw.unit === 'sec' ? '30' : sw.unit === 'reps' ? '8–12' : ''; } repaintSwap(); break;
+      case 'swapsets': readSwap(); sw.sets = Math.min(12, Math.max(1, sw.sets + +a.dataset.d)); repaintSwap(); break;
+      case 'delset': { const row = a.closest('.set'); changeSets(row.dataset.k, -1, +row.dataset.s); break; }
+      case 'addset': changeSets(a.dataset.k, 1); break;
+      case 'delitem': removeItem(a.dataset.k); break;
+      case 'undoitem': undoItem(a.dataset.k); break;
+      case 'finishsave': { const n = saveChanges(); finishWorkout(); if (n) toast('Изменения сохранены в программе'); break; }
+      case 'finishonce': finishWorkout(); break;
+      case 'askchanges': showModal(V.changesHtml(s, planDiff(s), true)); break;
+      case 'savechanges': if (saveChanges()) toast('Изменения сохранены в программе'); closeModal(); rerenderKeepScroll(); break;
+      case 'planback': if (confirm('Вернуть, как было в исходной программе?')) { setPlan({ [a.dataset.slot]: null }); rerenderKeepScroll(); } break;
       case 'closemodal-home': closeModal(); location.hash = '#/today'; break;
       case 'signal': {
         const id = a.dataset.id, st = store.db.state.issues[id] || { signals: [] };
@@ -415,13 +563,25 @@ case 'delmeasure': {
     else if (t.matches('[data-snote]')) { const s = curSession(); s.note = t.value; commit(s); }
     else if (t.id === 'exsearch' || t.id === 'swapsearch') {
       const q = t.value.toLowerCase();
-      $$(t.id === 'exsearch' ? '#exlist .ex-row' : '#swaplist .ex-row').forEach(r => { r.hidden = !r.textContent.toLowerCase().includes(q); });
+      if (t.id === 'exsearch') $$('.page .ex-row').forEach(r => { r.hidden = !r.textContent.toLowerCase().includes(q); });
+      else {
+        const rows = $$('#swaplist [data-q]'), own = $('#swapown');
+        rows.forEach(r => { r.hidden = !r.dataset.q.includes(q.trim()); });
+        $$('#swaplist .grp').forEach(g => { g.hidden = !!q.trim(); });
+        own.hidden = q.trim().length < 2 || rows.some(r => r.querySelector('.ex-n').firstChild.textContent.trim().toLowerCase() === q.trim());
+        own.querySelector('span').textContent = t.value.trim();
+      }
     }
   });
 
   document.addEventListener('change', e => {
     const t = e.target;
-    if (t.matches('[data-phadd]')) attachPhotos(t);
+    if (t.closest('#swapform') && t.name === 'w' && t.value === 'пояс…') {
+      const kg = num(prompt('Вес на поясе, кг') || ''), val = kg ? gearStr({ gear: 'пояс', kg }) : 'без веса';
+      if (![...t.options].some(o => o.value === val)) t.add(new Option(val, val), t.options.length - 1);
+      t.value = val;
+    }
+    else if (t.matches('[data-phadd]')) attachPhotos(t);
     else if (t.matches('[data-mchart]')) { mui.chart[t.dataset.mchart] = t.value; rerenderKeepScroll(); }
     else if (t.matches('[data-cmp]')) { const box = t.closest('.cmp'); mui.cmp[t.dataset.m] = { pose: t.closest('.card').querySelector('[data-act="cmppose"].strong').dataset.pose, a: box.querySelector('[data-cmp="a"]').value, b: box.querySelector('[data-cmp="b"]').value }; rerenderKeepScroll(); }
     else if (t.matches('[data-check]')) { const s = curSession(); s.checks[t.dataset.check] = t.checked; t.closest('.check').classList.toggle('on', t.checked); commit(s); }
@@ -461,7 +621,8 @@ case 'delmeasure': {
     const f = e.target;
     e.preventDefault();
     const fd = Object.fromEntries(new FormData(f));
-    if (f.id === 'ghform') {
+    if (f.id === 'swapform') applySwap();
+    else if (f.id === 'ghform') {
       store.cfg.owner = fd.owner.trim(); store.cfg.repo = fd.repo.trim(); store.cfg.token = fd.token.trim();
       saveCfg();
       sync().then(() => { toast(store.meta.lastError ? `Ошибка: ${store.meta.lastError}` : 'Синхронизировано'); render(); });
