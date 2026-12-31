@@ -292,7 +292,7 @@ function renderItem(session, b, it, i, intro, next) {
       if (gt) goal = `<div class="goal">${esc(gt)}${st}</div>`;
     }
   } else if (it.swappedFrom) goal = `<div class="goal muted">${it.mod?.plan ? 'Сохранённая замена' : 'Замена на эту тренировку'} вместо ${esc(exName(it.swappedFrom))}.${L?.rule ? ' В счёт прибавки не идёт.' : ''}</div>`;
-  else if (it.noGate) goal = '<div class="goal muted">Прибавка по этому упражнению — только по вторнику.</div>';
+  else if (it.noGate) goal = `<div class="goal muted">${L?.rule?.days?.includes('TUE') ? 'Прибавка по этому упражнению — только по вторнику.' : 'Эти подходы в счёт прибавки не идут.'}</div>`;
   return `<div class="item" id="it-${k}">
     <div class="it-head">
       ${it.label ? `<span class="lbl-tag">${esc(it.label)}</span>` : ''}
@@ -747,7 +747,7 @@ export function viewSettings() {
       <p class="small muted">Фото к замерам в эту выгрузку не входят: они лежат в закрытом репозитории, папка photos. Загрузка принимает либо полную выгрузку, либо файл программы (program.json).</p>
       <button class="btn ghost danger sm mt" data-act="reset">Стереть данные на этом устройстве</button>
     </section>
-    <p class="muted small center">Версия приложения: 7 · 28 дек</p>
+    <p class="muted small center">Версия приложения: 8 · 31 дек</p>
   </div>`;
 }
 
